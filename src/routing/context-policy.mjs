@@ -198,3 +198,25 @@ export function getWorkerFileCharBudget(activeNumCtx = 0) {
   if (ctx >= 16384) return 10000;
   return 6000;
 }
+
+export function resolveContextPolicy(context = '') {
+  const normalized = String(context || '').toLowerCase().trim();
+  
+  const policies = {
+    'help-requests': { routeTarget: '/api/help-requests', handlerKind: 'help-requests' },
+    'metrics': { routeTarget: '/api/metrics', handlerKind: 'metrics' },
+    'health': { routeTarget: '/api/health', handlerKind: 'health' },
+  };
+  
+  const policy = policies[normalized];
+  if (policy) {
+    return { ...policy, matched: true };
+  }
+  
+  return { 
+    routeTarget: '/api/default', 
+    handlerKind: 'default', 
+    matched: false,
+    originalContext: context
+  };
+}

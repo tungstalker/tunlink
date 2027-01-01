@@ -29,7 +29,7 @@ test('handleOrchestratorRoutingRoutes returns 503 if stores unavailable', async 
   assert.strictEqual(responsePayload.ok, false);
 });
 
-test('handleOrchestratorRoutingRoutes handles GET with store fallback', async () => {
+test('handleOrchestratorRoutingRoutes handles GET with store fallback and profileSessions', async () => {
   let statusCode;
   let responsePayload;
   const req = { method: 'GET', headers: {} };
@@ -37,10 +37,15 @@ test('handleOrchestratorRoutingRoutes handles GET with store fallback', async ()
   const store = {
     getConfig: () => ({ mode: 'autonomous' })
   };
+  const profileSessions = {
+    extractClientIdFromRequest: () => 'client-123',
+    getClientSession: () => ({ activeProfile: 'customProfile' })
+  };
   const ctx = {
     pathname: '/api/routing/orchestrator',
     phase: 'auth',
     orchestratorBrainStore: store,
+    profileSessions,
     url: new URL('http://localhost/api/routing/orchestrator?taskType=general'),
     sendJson: (r, status, payload) => {
       statusCode = status;
@@ -51,7 +56,7 @@ test('handleOrchestratorRoutingRoutes handles GET with store fallback', async ()
   assert.strictEqual(handled, true);
   assert.strictEqual(statusCode, 200);
   assert.strictEqual(responsePayload.ok, true);
-  assert.strictEqual(responsePayload.profile_id, 'default');
+  assert.strictEqual(responsePayload.profile_id, 'customprofile');
   assert.deepStrictEqual(responsePayload.config, { mode: 'autonomous' });
 });
 
@@ -130,4 +135,30 @@ test('handleOrchestratorRoutingRoutes rejects non-object JSON body', async () =>
   assert.strictEqual(statusCode, 400);
   assert.strictEqual(responsePayload.ok, false);
   assert.strictEqual(responsePayload.error, 'Request body must be a JSON object');
+});
+
+test('handleOrchestratorRoutingRoutes handles store update failure', async () => {
+  let statusCode;
+  let responsePayload;
+  const req = { method: 'PATCH' };
+  const res = {};
+  const store = {
+    updateConfig: () => ({ ok: false, error: 'Update rejected' })
+  };
+  const ctx = {
+    pathname: '/api/routing/orchestrator',
+    phase: 'auth',
+    orchestratorBrainStore: store,
+    url: new URL('http://localhost/api/routing/orchestrator'),
+    readJsonBody: async () => ({ mode: 'invalid' }),
+    sendJson: (r, status, payload) => {
+      statusCode = status;
+      responsePayload = payload;
+    }
+  };
+  const handled = await handleOrchestratorRoutingRoutes(req, res, ctx);
+  assert.strictEqual(handled, true);
+  assert.strictEqual(statusCode, 400);
+  assert.strictEqual(responsePayload.ok, false);
+  assert.strictEqual(responsePayload.error, 'Update rejected');
 });

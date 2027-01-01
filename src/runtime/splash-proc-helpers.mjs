@@ -174,7 +174,7 @@ export async function stopManagedChildEntry(entry, graceMs = 2500) {
 export function captureStderrTail(stderrStream, maxBytes = 4096) {
   const chunks = [];
   let totalLen = 0;
-  if (!stderrStream || typeof stderrStream.on !== 'function') return '';
+  if (!stderrStream || typeof stderrStream.on !== 'function') return Promise.resolve('');
   return new Promise((resolve) => {
     const onData = (chunk) => {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk || ''));
@@ -201,6 +201,21 @@ export function captureStderrTail(stderrStream, maxBytes = 4096) {
     stderrStream.on('end', onEnd);
     stderrStream.on('error', onEnd);
   });
+}
+
+export function classifySpawnError(err) {
+  if (!err) return { code: 'UNKNOWN', message: 'Unknown spawn error' };
+  const code = String(err.code || '');
+  if (code === 'ENOENT') {
+    return { code: 'ENOENT', message: `Executable or entry script not found: ${err.path || err.message}` };
+  }
+  if (code === 'EACCES') {
+    return { code: 'EACCES', message: `Permission denied executing process: ${err.path || err.message}` };
+  }
+  if (code === 'ECHILD') {
+    return { code: 'ECHILD', message: `Child process error or already reaped: ${err.message}` };
+  }
+  return { code: code || 'SPAWN_ERROR', message: String(err.message || err) };
 }
 
 export function getSavedPortOverrides(persisted) {
