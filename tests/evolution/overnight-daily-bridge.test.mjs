@@ -171,3 +171,40 @@ test('overnight-daily-bridge: handles invalid time formats in normalization', ()
   assert.equal(norm.schedule.end_time, '05:30');
   assert.equal(norm.report_time, '07:30');
 });
+
+test('overnight-daily-bridge: tick workflow runs cycle and handles disabled/busy states correctly', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-ovr-tick-'));
+  const filePath = path.join(tmpDir, 'state.json');
+
+  let runCalled = 0;
+  const mockEvolver = {
+    runCycle: async () => {
+      runCalled++;
+      return { ok: true, skipped: false, cycle: { id: 'cyc-tick-1', testResult: { pass: 10, total: 10 } } };
+    },
+    buildMorningReport: () => ({ summary: { passedCycles: 1, totalCycles: 1, proposalsGenerated: 2 }, markdown: 'Morning summary' })
+  };
+
+  const ctrl = new OvernightDailyController({
+    filePath,
+    getOvernightEvolver: () => mockEvolver,
+    getHostState: () => 'IDLE',
+    getActiveRequests: () => 0,
+    nowFn: () => new Date(2026, 3, 20, 8, 0, 0)
+  });
+
+  ctrl.updateConfig({ enabled: false, schedule: { start_time: '00:00', end_time: '23:59' }, run_condition: 'always_at_time' });
+  
+  // Tick when disabled should not trigger run
+  let res = await ctrl.tick({ now: new Date(2026, 3, 20, 8, 0, 0) });
+  assert.equal(res.triggered, false);
+  assert.equal(runCalled, 0);
+
+  // Enable and tick
+  ctrl.updateConfig({ enabled: true });
+  res = await ctrl.tick({ now: new Date(2026, 3, 20, 8, 1, 0) });
+  assert.equal(res.triggered, true);
+  assert.equal(runCalled, 1);
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});

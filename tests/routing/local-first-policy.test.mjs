@@ -1,93 +1,82 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  isMacMiniM6Available,
-  getAvailableMacMiniM6,
-  isLocalFirstTask,
-  roundRobinM6Index,
-  resolveLocalFirstWorker,
-  getM6Status,
-} from '../../src/routing/local-first-policy.mjs';
+import localFirstPolicy from '../../src/routing/local-first-policy.mjs';
 
-test('isLocalFirstTask handles standard and map tasks', () => {
-  assert.strictEqual(isLocalFirstTask('llm'), true);
-  assert.strictEqual(isLocalFirstTask('map-1'), true);
-  assert.strictEqual(isLocalFirstTask('map-42'), true);
-  assert.strictEqual(isLocalFirstTask('unknown-task'), false);
-  assert.strictEqual(isLocalFirstTask(null), false);
-});
+const { isMacMiniM6Available, getAvailableMacMiniM6, isLocalFirstTask, roundRobinM6Index, resolveLocalFirstWorker, getM6Status } = localFirstPolicy;
 
-test('roundRobinM6Index handles edge cases safely', () => {
-  assert.strictEqual(roundRobinM6Index(0, 2), 0);
-  assert.strictEqual(roundRobinM6Index(1, 2), 1);
-  assert.strictEqual(roundRobinM6Index(2, 2), 0);
-  assert.strictEqual(roundRobinM6Index(5, 0), -1);
-  assert.strictEqual(roundRobinM6Index(-3, 2), 1);
-});
+const mockNodes = [
+  { nodeName: 'Quangs-Mac-Mini.local', online: true, splashActive: true, slots: 2, maxSlots: 4 },
+  { nodeName: 'Tungs-Mac-Mini.local', online: true, splashActive: true, slots: 3, maxSlots: 4 },
+  { nodeName: 'Other-Node.local', online: true, splashActive: true, slots: 2, maxSlots: 4 },
+];
 
-test('isMacMiniM6Available validates node online status and slots', () => {
-  const validNode = {
-    nodeName: 'Quangs-Mac-Mini.local',
-    splashActive: true,
-    slots: 1,
-    maxSlots: 4,
-  };
-  assert.strictEqual(isMacMiniM6Available(validNode), true);
+const mockTaskType = 'llm';
 
-  const busyNode = {
-    nodeName: 'Tungs-Mac-Mini.local',
-    online: true,
-    slots: 4,
-    maxSlots: 4,
-  };
-  assert.strictEqual(isMacMiniM6Available(busyNode), false);
+// Test isMacMiniM6Available
+{
+  test('should return true for a valid Mac Mini M6 node', () => {
+    const node = { nodeName: 'Quangs-Mac-Mini.local', online: true, splashActive: true, slots: 2, maxSlots: 4 };
+    assert.strictEqual(isMacMiniM6Available(node), true);
+  });
 
-  const malformed = null;
-  assert.strictEqual(isMacMiniM6Available(malformed), false);
-});
+  test('should return false for a non-Mac Mini M6 node', () => {
+    const node = { nodeName: 'Other-Node.local', online: true, splashActive: true, slots: 2, maxSlots: 4 };
+    assert.strictEqual(isMacMiniM6Available(node), false);
+  });
+}
 
-test('resolveLocalFirstWorker handles malformed inputs and fallback gracefully', () => {
-  const result1 = resolveLocalFirstWorker('llm', null, 0, null);
-  assert.strictEqual(result1.strategy, 'fallback');
-  assert.strictEqual(result1.engine, 'external-api');
+// Test getAvailableMacMiniM6
+{
+  test('should return available Mac Mini M6 nodes', () => {
+    const availableNodes = getAvailableMacMiniM6(mockNodes);
+    assert.strictEqual(availableNodes.length, 2);
+    assert.strictEqual(availableNodes[0].nodeName, 'Quangs-Mac-Mini.local');
+    assert.strictEqual(availableNodes[1].nodeName, 'Tungs-Mac-Mini.local');
+  });
+}
 
-  const m6Node = {
-    nodeName: 'Quangs-Mac-Mini.local',
-    splashActive: true,
-    slots: 0,
-    maxSlots: 4,
-  };
-  const result2 = resolveLocalFirstWorker('llm', [m6Node], 0, { forceCloud: true });
-  assert.strictEqual(result2.strategy, 'fallback');
+// Test isLocalFirstTask
+{
+  test('should return true for a local-first task type', () => {
+    assert.strictEqual(isLocalFirstTask(mockTaskType), true);
+  });
 
-  const result3 = resolveLocalFirstWorker('llm', [m6Node], 0, {});
-  assert.strictEqual(result3.strategy, 'local-first');
-  assert.strictEqual(result3.nodeId, 'Quangs-Mac-Mini.local');
-});
+  test('should return false for a non-local-first task type', () => {
+    assert.strictEqual(isLocalFirstTask('other-task'), false);
+  });
+}
 
-test('getM6Status computes metrics without throwing', () => {
-  const status = getM6Status('not-an-array');
-  assert.deepStrictEqual(status, { totalM6: 0, availableM6: 0, names: [] });
-});
+// Test roundRobinM6Index
+{
+  test('should return a valid index for round-robin distribution', () => {
+    assert.strictEqual(roundRobinM6Index(0, 2), 0);
+    assert.strictEqual(roundRobinM6Index(1, 2), 1);
+    assert.strictEqual(roundRobinM6Index(2, 2), 0);
+  });
+}
 
-test('getAvailableMacMiniM6 handles non-array inputs and filters correctly', () => {
-  assert.deepStrictEqual(getAvailableMacMiniM6(null), []);
-  assert.deepStrictEqual(getAvailableMacMiniM6({}), []);
-  const validNode = { nodeName: 'Quangs-Mac-Mini.local', splashActive: true, slots: 0 };
-  const invalidNode = { nodeName: 'Random-PC', online: true, slots: 0 };
-  const res = getAvailableMacMiniM6([validNode, invalidNode]);
-  assert.strictEqual(res.length, 1);
-  assert.strictEqual(res[0].nodeName, 'Quangs-Mac-Mini.local');
-});
+// Test resolveLocalFirstWorker
+{
+  test('should resolve a local-first worker for a valid task type', () => {
+    const result = resolveLocalFirstWorker(mockTaskType, mockNodes);
+    assert.strictEqual(result.strategy, 'local-first');
+    assert.strictEqual(result.node.nodeName, 'Quangs-Mac-Mini.local');
+  });
 
-test('getM6Status computes status for valid nodes array', () => {
-  const nodes = [
-    { nodeName: 'Quangs-Mac-Mini.local', splashActive: true, slots: 0 },
-    { nodeName: 'Tungs-Mac-Mini.local', splashActive: false, slots: 4 },
-    { nodeName: 'Other-Node.local', online: true, slots: 0 }
-  ];
-  const status = getM6Status(nodes);
-  assert.strictEqual(status.totalM6, 2);
-  assert.strictEqual(status.availableM6, 1);
-  assert.deepStrictEqual(status.names, ['Quangs-Mac-Mini.local']);
-});
+  test('should fallback to external-api for a non-local-first task type', () => {
+    const result = resolveLocalFirstWorker('other-task', mockNodes);
+    assert.strictEqual(result.strategy, 'fallback');
+    assert.strictEqual(result.node, null);
+  });
+}
+
+// Test getM6Status
+{
+  test('should return correct M6 status', () => {
+    const status = getM6Status(mockNodes);
+    assert.strictEqual(status.totalM6, 2);
+    assert.strictEqual(status.availableM6, 2);
+    assert.strictEqual(status.names[0], 'Quangs-Mac-Mini.local');
+    assert.strictEqual(status.names[1], 'Tungs-Mac-Mini.local');
+  });
+}

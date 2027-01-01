@@ -127,3 +127,53 @@ test('ProjectHealQueue invalid project path handling', async () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('ProjectHealQueue handles large data payloads and many issues robustly', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'heal-queue-large-'));
+  try {
+    const projDir = fs.mkdtempSync(path.join(tmpDir, 'large-proj-'));
+    const hq = new ProjectHealQueue({ dataDir: tmpDir });
+    const largeIssues = [];
+    for (let i = 0; i < 150; i++) {
+      largeIssues.push({
+        file: `src/file-${i % 10}.mjs`,
+        priority: i % 3 === 0 ? 'P0' : i % 3 === 1 ? 'P1' : 'P2',
+        message: `Issue number ${i} with long description payload padding text ...`.repeat(5),
+        line: i + 1,
+        fingerprint: `fp-large-${i}`
+      });
+    }
+    const res = hq.enqueueIssues(projDir, largeIssues);
+    assert.equal(res.ok, true);
+    assert.equal(res.added, 150);
+    const status = hq.getQueueStatus({ projectPath: projDir });
+    assert.equal(status.counts.total, 150);
+    assert.equal(status.counts.pending, 150);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('ProjectHealQueue triggers infra circuit breaker on consecutive infra failures', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'heal-queue-breaker-'));
+  try {
+    const projDir = fs.mkdtempSync(path.join(tmpDir, 'breaker-proj-'));
+    let callCount = 0;
+    const mockSelfHealer = {
+      runSelfHealForProject: async () => {
+        callCount += 1;
+        return { ok: false, reason: 'SWARM_UNAVAILABLE' };
+      },
+      listProposals: () => ({ proposals: [] })
+    };
+    const hq = new ProjectHealQueue({ dataDir: tmpDir, selfHealer: mockSelfHealer });
+    const issues = [{ file: 'src/infra.mjs', priority: 'P0', message: 'Infra down', fingerprint: 'fp-infra' }];
+    hq.enqueueIssues(projDir, issues, { maxRetries: 5 });
+    const res = await hq.startContinuous({ projectPath: projDir, rescanFirst: false, infraFailLimit: 2, cooldownMs: 1 });
+    assert.equal(res.ok, true);
+    assert.equal(res.stopReason, 'INFRA_CIRCUIT_BREAKER');
+    assert.equal(callCount, 2);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
