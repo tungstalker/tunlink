@@ -31,3 +31,10 @@ test('diagnosePeerHealerHealth handles peer_not_found error gracefully', () => {
   assert.equal(res.code, 'HEALTH_MONITOR_FAIL');
   assert.match(res.message, /peer_not_found/);
 });
+
+test('diagnosePeerHealerHealth handles concurrent access errors', () => {
+  const res = diagnosePeerHealerHealth({ status: 'HEALTH_MONITOR_FAIL', latencyMs: 0, error: 'ConcurrentAccessError' });
+  assert.equal(res.healthy, false);
+  assert.equal(res.code, 'HEALTH_MONITOR_FAIL');
+  assert.match(res.message, /ConcurrentAccessError/);
+});

@@ -33,7 +33,7 @@ export function diagnosePeerHealerHealth({ status = 'ok', latencyMs = 0, error =
   const lat = Number(latencyMs) || 0;
   const errMsg = error ? String(error.message || error) : '';
   const isPeerNotFound = errMsg.includes('peer_not_found');
-  if (status === 'HEALTH_MONITOR_FAIL' || (!isPeerNotFound && (lat > 5000 || (error && errMsg !== 'Network interruption')))) {
+  if (status === 'HEALTH_MONITOR_FAIL' || (!isPeerNotFound && (lat > 5000 || (error && errMsg !== 'Network interruption' && !errMsg.includes('peer_not_found'))))) {
     return {
       healthy: false,
       code: 'HEALTH_MONITOR_FAIL',

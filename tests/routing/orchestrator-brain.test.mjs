@@ -199,3 +199,53 @@ test('orchestrator brain selection handles HEALTH_MONITOR_FAIL incidents and hea
   assert.equal(res.node_id, 'node-healthy');
   assert.ok(res.score > 0);
 });
+
+test('orchestrator brain selection handles peer-healer HEALTH_MONITOR_FAIL node failure and selects healthy backup node deterministically', () => {
+  const nodes = [
+    {
+      nodeId: 'node-failed',
+      online: true,
+      health_monitor_fail: true,
+      platform: 'linux',
+      active_work: { count: 0 },
+      fact_sheet: {
+        compute_slots: [
+          {
+            slot_id: 'gpu0',
+            kind: 'cuda',
+            engines: ['ollama'],
+            loaded_models: ['qwen2.5:7b-instruct-q4_K_M'],
+            vram_total_gb: 16
+          }
+        ]
+      }
+    },
+    {
+      nodeId: 'node-backup',
+      online: true,
+      health_monitor_fail: false,
+      platform: 'linux',
+      active_work: { count: 0 },
+      fact_sheet: {
+        compute_slots: [
+          {
+            slot_id: 'gpu0',
+            kind: 'cuda',
+            engines: ['ollama'],
+            loaded_models: ['qwen2.5:7b-instruct-q4_K_M'],
+            vram_total_gb: 16
+          }
+        ]
+      }
+    }
+  ];
+
+  const res = selectOrchestratorBrain({
+    config: { mode: 'by_task', manual_node_id: '', manual_model_id: '', manual_engine: '' },
+    nodes,
+    taskType: 'reasoning'
+  });
+
+  assert.equal(res.node_id, 'node-backup');
+  assert.ok(res.score > 0);
+});

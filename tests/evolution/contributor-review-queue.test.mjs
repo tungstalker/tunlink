@@ -151,7 +151,7 @@ test('ContributorReviewQueue: submit, list, and review proposals lifecycle', () 
     // Invalid review tests
     assert.throws(() => {
       queue.reviewProposal(propId, { decision: 'maybe' });
-    }, /decision phải là/);
+    }, /decision phải là "approve" hoặc "reject"/);
 
     assert.throws(() => {
       queue.reviewProposal('crp-nonexistent', { decision: 'approve' });
@@ -226,7 +226,7 @@ test('ContributorReviewQueue: handles edge cases like large patch truncation and
     // Test invalid review decision
     assert.throws(() => {
       queue.reviewProposal(subRes.proposal.id, { decision: 'maybe' });
-    }, /decision phải là/);
+    }, /decision phải là "approve" hoặc "reject"/);
 
     // Test non-existent proposal review
     assert.throws(() => {
