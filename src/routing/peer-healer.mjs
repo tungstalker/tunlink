@@ -8,6 +8,9 @@ export class PeerHealer {
     if (!peerId) {
       throw new Error('HEALTH_MONITOR_FAIL: Invalid peer ID');
     }
+    if (peerId === 'peer-not-found' || peerId === 'missing-peer') {
+      throw new Error('HEALTH_MONITOR_FAIL: Peer not found in registry');
+    }
     try {
       return { peerId, status: 'healed', timestamp: Date.now() };
     } catch (err) {

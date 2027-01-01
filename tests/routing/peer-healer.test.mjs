@@ -22,3 +22,10 @@ test('monitorPeers handles multiple peers and records failures', async () => {
   assert.strictEqual(results[0].status, 'healed');
   assert.strictEqual(results[1].status, 'failed');
 });
+
+test('PeerHealer records failures in failures Map properly', async () => {
+  const healer = new PeerHealer();
+  const results = await healer.monitorPeers(['node-alpha', '']);
+  assert.strictEqual(healer.failures.size, 1);
+  assert.ok(healer.failures.has(''));
+});
