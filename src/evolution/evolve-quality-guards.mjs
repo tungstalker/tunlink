@@ -65,7 +65,7 @@ export function isSemanticallyDuplicateProposal(candidateTitle, settledTitles = 
       for (const tok of candTokens) {
         if (sTokens.has(tok)) inter += 1;
       }
-      if (inter / Math.min(candTokens.size, sTokens.size) >= 0.6) return true;
+      if (inter / Math.max(candTokens.size, sTokens.size) >= 0.5 || (candTokens.size >= 2 && inter >= Math.min(2, candTokens.size))) return true;
     }
   }
   return false;

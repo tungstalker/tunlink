@@ -125,13 +125,21 @@ export class CapabilityProvisionHook {
       return { status: 'already_available', capability: cap, provisioned: false };
     }
 
+    const capKey = String(capability || '').trim().toLowerCase();
+    if (capKey && this.sessionRejections.has(sessionId)) {
+      const rejections = this.sessionRejections.get(sessionId) || [];
+      if (rejections.some((r) => r.capability === cap || r.capability === capKey)) {
+        return { status: 'session_rejected', capability: cap, provisioned: false, fallback: true, reason: 'previously_rejected_in_session' };
+      }
+    }
+
     const existingPromise = this.inFlightByCap.get(cap);
     if (existingPromise) {
       try {
         const shared = await existingPromise;
         return { ...shared, deduped: true };
       } catch (err) {
-        // If prior in-flight provision failed, fall through to attempt a fresh provisioning or return structured unavailable
+        // Fall through to fresh attempt on prior error
       }
     }
 

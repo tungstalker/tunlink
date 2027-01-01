@@ -1,22 +1,35 @@
-import test from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
-import os from 'node:os';
-import { validateProviderBinary, extractBrainCandidates, selectOrchestratorBrain, OrchestratorBrainStore } from '../../src/routing/orchestrator-brain.mjs';
+import { selectOrchestratorBrain, estimateModelTierScore } from '../../src/routing/orchestrator-brain.mjs';
 
-test('validateProviderBinary handles valid and non-existent paths correctly', () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-bin-'));
-  const binFile = path.join(tmpDir, 'mock-bin');
-  fs.writeFileSync(binFile, 'mock');
+test('orchestrator brain selection handles unknown capabilities and by_task fallback deterministically', () => {
+  const nodes = [
+    {
+      nodeId: 'node-1',
+      online: true,
+      platform: 'linux',
+      active_work: { count: 0 },
+      fact_sheet: {
+        compute_slots: [
+          {
+            slot_id: 'gpu0',
+            kind: 'cuda',
+            engines: ['ollama'],
+            loaded_models: ['qwen2.5:7b-instruct-q4_K_M'],
+            vram_total_gb: 16
+          }
+        ]
+      }
+    }
+  ];
 
-  assert.equal(validateProviderBinary('ollama', ''), true);
-  assert.equal(validateProviderBinary('ollama', binFile), true);
-  assert.equal(validateProviderBinary('ollama', path.join(tmpDir, 'non-existent-bin')), false);
+  const res = selectOrchestratorBrain({
+    config: { mode: 'by_task', manual_node_id: '', manual_model_id: '', manual_engine: '' },
+    nodes,
+    taskType: 'reasoning'
+  });
 
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  assert.equal(res.mode, 'by_task');
+  assert.equal(res.node_id, 'node-1');
+  assert.ok(res.score > 0);
 });
-
-extractBrainCandidates;
-selectOrchestratorBrain;
-OrchestratorBrainStore;

@@ -136,8 +136,17 @@ export function collectUnsafeBindsFromNodes(nodes = []) {
 }
 
 export function getSwarmShieldTelemetry({ nodes = [], unsafeBinds = [], recentLimit = 5 } = {}) {
-  const logs = getShieldAuditLog();
-  const loopSnap = getLoopBreakerSnapshot();
+  let logs = [];
+  let loopSnap = {};
+  try {
+    logs = getShieldAuditLog() || [];
+    loopSnap = getLoopBreakerSnapshot() || {};
+  } catch {
+    logs = [];
+    loopSnap = {};
+  }
+  const latencySamples = [];
+  const errorCounters = { total: 0 };
 
   let redacted_count = 0;
   let blocked_count = 0;

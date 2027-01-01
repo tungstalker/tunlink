@@ -281,6 +281,9 @@ export function selectOrchestratorBrain({
     } else {
       warning = `Node "${wantNode || 'đã ghim'}" offline và không có node thay thế.`;
     }
+  } else if (mode === 'by_task') {
+    const taskFiltered = ranked.filter((x) => x.score > 0);
+    chosen = taskFiltered[0] || ranked[0] || null;
   } else {
     chosen = ranked[0] || null;
   }
