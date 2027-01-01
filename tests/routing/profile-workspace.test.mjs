@@ -38,3 +38,9 @@ test('diagnosePeerHealerHealth handles concurrent access errors', () => {
   assert.equal(res.code, 'HEALTH_MONITOR_FAIL');
   assert.match(res.message, /ConcurrentAccessError/);
 });
+
+test('diagnosePeerHealerHealth handles null error object gracefully', () => {
+  const res = diagnosePeerHealerHealth({ status: 'HEALTH_MONITOR_FAIL', latencyMs: 100, error: null });
+  assert.equal(res.healthy, false);
+  assert.equal(res.code, 'HEALTH_MONITOR_FAIL');
+});

@@ -206,3 +206,24 @@ test('additional edge cases for prompt-builder helper branches', () => {
   const emptyOtp = extractOtpRequestsFromReply('');
   assert.deepStrictEqual(emptyOtp, []);
 });
+
+test('buildAuthOtpPromptBlock merges gmail channel and marks otp ready', () => {
+  const pool = { getPublicState: () => ({ cliAccounts: [] }) };
+  const hub = { vault: { channels: [{ kind: 'gmail', enabled: true, config: { email: 'chan@gmail.com' } }] } };
+  const block = buildAuthOtpPromptBlock(pool, hub);
+  assert.strictEqual(typeof block, 'string');
+  assert.ok(block.includes('chan@gmail.com'));
+  assert.ok(block.includes('[OTP-ready]'));
+});
+
+test('buildWorklogIncidentPromptBlock includes warning entries and feedback hint', () => {
+  const worklog = {
+    list: () => [
+      { status: 'warning', title: 'Slow query', nodeName: 'Node2', report: 'took too long' }
+    ]
+  };
+  const block = buildWorklogIncidentPromptBlock(worklog);
+  assert.strictEqual(typeof block, 'string');
+  assert.ok(block.includes('Slow query'));
+  assert.ok(block.includes('tunlink-feedback'));
+});
