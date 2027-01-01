@@ -72,7 +72,7 @@
       <div class="login-brand">
         <div class="logo-orb"><img src="/logo.svg" alt="TunLink" width="36" height="36" /></div>
         <div>
-          <h1>TunLink <span id="login-version" class="badge-ver">v5.25.450</span></h1>
+          <h1>TunLink <span id="login-version" class="badge-ver">v5.25.451</span></h1>
           <p id="login-host-subtitle" class="muted small-text">Cổng kết nối Đa Máy & AI Swarm bảo mật</p>
         </div>
         <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -194,7 +194,7 @@
         <a href="/" class="brand brand-link header-brand-center" id="brand-home-link">
           <img src="/logo.svg" alt="TunLink" class="brand-logo-mark" width="26" height="26" />
           <div class="brand-title-row">
-            <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.450</span></h1>
+            <h1>TunLink <span id="badge-version" class="badge-ver">v5.25.451</span></h1>
             <span id="header-domain-pill" class="pill pill-blue header-domain-pill">Local</span>
           </div>
         </a>
@@ -202,8 +202,19 @@
         <div class="top-actions">
           <button type="button" id="update-pill" class="pill pill-busy desktop-only clickable-pill hidden" title="Bấm để mở Cài đặt Tự động cập nhật & Rollback phiên bản GitHub">⬆️</button>
           <div id="ui-mode-switcher" class="ui-mode-switcher" role="group" aria-label="Chế độ giao diện Easy / Advanced">
-            <button type="button" id="btn-ui-mode-easy" class="ui-mode-btn" data-ui-mode="easy" title="Giao diện đơn giản, tinh gọn cho thao tác hằng ngày">✨ <span>Easy</span></button>
-            <button type="button" id="btn-ui-mode-advanced" class="ui-mode-btn active" data-ui-mode="advanced" title="Giao diện đầy đủ tất cả tính năng chuyên sâu">🛠️ <span>Advanced</span></button>
+<button type="button" id="btn-ui-mode-easy" class="ui-mode-btn" data-ui-mode="easy" title="Giao diện đơn giản, tinh gọn cho thao tác hằng ngày">✨ <span>Easy</span></button>
+                <button type="button" id="btn-ui-mode-advanced" class="ui-mode-btn active" data-ui-mode="advanced" title="Giao diện đầy đủ tất cả tính năng chuyên sâu">🛠️ <span>Advanced</span></button>
+                <script>
+                  document.querySelectorAll('.ui-mode-btn').forEach(btn => {
+                    btn.addEventListener('click', function() {
+                      document.querySelectorAll('.ui-mode-btn').forEach(b => b.classList.remove('active'));
+                      this.classList.add('active');
+                      const mode = this.getAttribute('data-ui-mode');
+                      document.documentElement.dataset.uiMode = mode;
+                      localStorage.setItem('tunlink_ui_mode_v1', mode);
+                    });
+                  });
+                </script>
           </div>
           <div id="desktop-native-controls" class="desktop-native-controls hidden">
             <button type="button" id="btn-desktop-pin" class="btn btn-ghost btn-xs hdr-icon-btn" title="Ghim cửa sổ TunLink luôn nổi trên cùng">📌</button>
@@ -217,6 +228,12 @@
                 <span id="header-profile-mode" class="swarm-switcher-count">🔗</span>
                 <span class="swarm-switcher-caret">▾</span>
               </button>
+              <script>
+                document.getElementById('btn-header-profile-toggle').addEventListener('click', function() {
+                  const menu = document.getElementById('header-profile-menu');
+                  menu.classList.toggle('hidden');
+                });
+              </script>
               <div id="header-profile-menu" class="swarm-switcher-menu hidden" role="menu">
                 <div class="swarm-menu-head">
                   <strong>🧠 Profile MCP</strong>

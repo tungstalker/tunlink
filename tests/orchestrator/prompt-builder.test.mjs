@@ -43,6 +43,9 @@ test('buildDirectSystemPrompt covers simple, coding, and heavy audit branches', 
   });
   assert.strictEqual(typeof promptDefault, 'string');
   assert.ok(promptDefault.length > 0);
+
+  const promptEmpty = buildDirectSystemPrompt({});
+  assert.strictEqual(typeof promptEmpty, 'string');
 });
 
 test('buildGuideContextForAiPrompt returns empty for unrelated instructions and loads guide when matched', () => {
@@ -54,19 +57,22 @@ test('buildGuideContextForAiPrompt returns empty for unrelated instructions and 
 });
 
 test('extractFeedbackTagsFromReply parses feedback blocks', () => {
-  const reply = 'Here is your answer.\n[tunlink-feedback]{"title":"Bug fix","category":"bug","component":"ui","body":"Crash","reproSteps":"click","expectedFix":"fix"}[/tunlink-feedback]';
+  const reply = 'Here is your answer.\n[tunlink-feedback]{\"title\":\"Bug fix\",\"category\":\"bug\",\"component\":\"ui\",\"body\":\"Crash\",\"reproSteps\":\"click\",\"expectedFix\":\"fix\"}[/tunlink-feedback]';
   const tags = extractFeedbackTagsFromReply(reply);
   assert.strictEqual(tags.length, 1);
   assert.strictEqual(tags[0].title, 'Bug fix');
+
+  const invalidTags = extractFeedbackTagsFromReply('No tags here');
+  assert.deepStrictEqual(invalidTags, []);
 });
 
 test('extractOtpRequestsFromReply and extractPhoneVerifyRequestsFromReply parse correctly', () => {
-  const otpReply = '[read-otp]{"email":"test@gmail.com","sender":"google"}[/read-otp]';
+  const otpReply = '[read-otp]{\"email\":\"test@gmail.com\",\"sender\":\"google\"}[/read-otp]';
   const otps = extractOtpRequestsFromReply(otpReply);
   assert.strictEqual(otps.length, 1);
   assert.strictEqual(otps[0].email, 'test@gmail.com');
 
-  const phoneReply = '[phone-verify]{"email":"test@gmail.com","service":"CLI"}[/phone-verify]';
+  const phoneReply = '[phone-verify]{\"email\":\"test@gmail.com\",\"service\":\"CLI\"}[/phone-verify]';
   const phones = extractPhoneVerifyRequestsFromReply(phoneReply);
   assert.strictEqual(phones.length, 1);
   assert.strictEqual(phones[0].service, 'CLI');
@@ -91,6 +97,9 @@ test('buildAuthOtpPromptBlock and buildWorklogIncidentPromptBlock handle empty o
   assert.strictEqual(typeof authBlock, 'string');
   assert.ok(authBlock.includes('user1@gmail.com'));
 
+  const emptyAuthBlock = buildAuthOtpPromptBlock(null, null);
+  assert.strictEqual(emptyAuthBlock, '');
+
   const mockWorklog = {
     list: () => [
       { status: 'error', title: 'DB Crash', nodeName: 'Node1', error: 'Connection lost' }
@@ -99,4 +108,7 @@ test('buildAuthOtpPromptBlock and buildWorklogIncidentPromptBlock handle empty o
   const incidentBlock = buildWorklogIncidentPromptBlock(mockWorklog);
   assert.strictEqual(typeof incidentBlock, 'string');
   assert.ok(incidentBlock.includes('DB Crash'));
+
+  const emptyWorklogBlock = buildWorklogIncidentPromptBlock({ list: () => [] });
+  assert.strictEqual(emptyWorklogBlock, '');
 });
