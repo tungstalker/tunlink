@@ -263,3 +263,19 @@ test('ContextOptimizerRegistry handles custom providers with fallback robustness
   assert.equal(result.active, true);
   assert.equal(result.provider, 'fallback-test');
 });
+
+test('ContextOptimizerRegistry resolveEffective handles probeRemGraphFn throwing gracefully', () => {
+  const reg = new ContextOptimizerRegistry([], {
+    probeRemGraphFn: () => {
+      throw new Error('probe crashed');
+    }
+  });
+  const result = reg.resolveEffective(
+    { enabled: true, provider: 'rem-graph', mode: 'token_saver' },
+    { logger: { warn: () => {} } }
+  );
+  assert.equal(result.active, false);
+  assert.equal(result.provider, 'none');
+  assert.equal(result.fallbackReason, 'HEALTH_MONITOR_FAIL: probe crashed');
+  assert.ok(result.warning);
+});

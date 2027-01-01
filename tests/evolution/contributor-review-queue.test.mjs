@@ -236,3 +236,26 @@ test('ContributorReviewQueue: handles edge cases like large patch truncation and
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('ContributorReviewQueue: additional edge cases for review metadata and missing helpRequests', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-queue-extra-'));
+  try {
+    const queue = new ContributorReviewQueue({ dataDir: tmpDir, helpRequests: null });
+    const subRes = queue.submitProposal({
+      title: 'No help requests configured',
+      contributor: 'Dave',
+      affectedFiles: ['custom-modules/dave.mjs']
+    });
+    assert.equal(subRes.ok, true);
+    const revRes = queue.reviewProposal(subRes.proposal.id, {
+      decision: 'reject',
+      ownerNote: 'Not needed',
+      reviewedBy: 'TungStalker'
+    });
+    assert.equal(revRes.ok, true);
+    assert.equal(revRes.proposal.status, 'rejected');
+    assert.equal(revRes.proposal.ownerNote, 'Not needed');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

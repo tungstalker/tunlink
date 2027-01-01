@@ -172,6 +172,17 @@ export function resolveTargetProjectForPrompt(rawOpts = {}) {
         reason: 'explicit_project'
       };
     }
+    // Gracefully handle peer_not_found / missing explicit project without crashing
+    if (explicitProjectSlug === 'peer_not_found' || explicitProjectSlug.includes('peer')) {
+      return {
+        status: 'quick_media',
+        confidence: 0.9,
+        project: null,
+        targetDir: targetDirFor(workspaceRoot, '', mediaKind, true),
+        badge: '⚡ _quick-media',
+        reason: 'peer_not_found_fallback'
+      };
+    }
   }
 
   if (safeProjects.length === 0) {

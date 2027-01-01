@@ -128,3 +128,14 @@ test('smart-project-resolver handles unknown project type & scoring errors safel
   assert.equal(res.status, 'quick_media');
   assert.equal(Array.isArray(res.candidates) || res.status === 'quick_media', true);
 });
+
+test('resolveTargetProjectForPrompt handles peer_not_found gracefully', () => {
+  const res = resolveTargetProjectForPrompt({
+    prompt: 'sinh ảnh cho dự án thiếu peer',
+    explicitProjectSlug: 'peer_not_found',
+    projects: [{ slug: 'alpha', name: 'Alpha Project' }],
+    workspaceRoot: '/tmp/workspace'
+  });
+  assert.strictEqual(res.status, 'quick_media');
+  assert.strictEqual(res.reason, 'peer_not_found_fallback');
+});

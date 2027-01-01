@@ -277,14 +277,18 @@ export class ContextOptimizerRegistry {
     }
     if (isRemGraphProvider(norm.provider)) {
       let avail;
-      if (typeof remGraphAvailable === 'boolean') {
-        avail = { available: remGraphAvailable };
-      } else if (typeof probeRemGraphFn === 'function') {
-        avail = probeRemGraphFn();
-      } else if (typeof this._probeRemGraphFn === 'function') {
-        avail = this._probeRemGraphFn();
-      } else {
-        avail = probeRemGraphAvailability();
+      try {
+        if (typeof remGraphAvailable === 'boolean') {
+          avail = { available: remGraphAvailable };
+        } else if (typeof probeRemGraphFn === 'function') {
+          avail = probeRemGraphFn();
+        } else if (typeof this._probeRemGraphFn === 'function') {
+          avail = this._probeRemGraphFn();
+        } else {
+          avail = probeRemGraphAvailability();
+        }
+      } catch (err) {
+        avail = { available: false, reason: 'HEALTH_MONITOR_FAIL: ' + (err?.message || String(err)) };
       }
       if (!avail?.available) {
         const isCustomLogger = logger && logger !== console;
