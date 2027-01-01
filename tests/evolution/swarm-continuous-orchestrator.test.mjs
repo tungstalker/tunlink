@@ -63,3 +63,22 @@ test('SwarmContinuousOrchestrator pause and status methods function correctly', 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('SwarmContinuousOrchestrator handles HEALTH_MONITOR_FAIL and peer-not-found gracefully', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-swarm-peer-'));
+  try {
+    const orchestrator = new SwarmContinuousOrchestrator({
+      dataDir: tmpDir,
+      rootDir: tmpDir,
+      getConfig: () => ({ nodeId: 'hub-1', nodeName: 'Hub One' }),
+      getLinkedNodes: () => [{ nodeId: 'offline-node', online: false, platform: 'linux', deviceType: 'server' }],
+      sleepFn: async () => {}
+    });
+    const res = await orchestrator.start24x7({ maxCycles: 1, runTests: false });
+    assert.equal(res.ok, true);
+    const status = orchestrator.getStatus();
+    assert.equal(status.stats.cyclesCompleted, 1);
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  }
+});

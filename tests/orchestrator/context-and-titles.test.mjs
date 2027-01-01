@@ -63,3 +63,10 @@ test('sanitizeGeneratedTitle cleans AI-generated titles', () => {
   assert.strictEqual(sanitizeGeneratedTitle('Title: Refactoring Node Roster'), 'Refactoring Node Roster');
   assert.strictEqual(sanitizeGeneratedTitle('❌ Error occurred'), '');
 });
+
+test('extractRosterNodeMaxContext handles healthMonitorFailed and HEALTH_MONITOR_FAIL status', () => {
+  const node1 = { online: true, healthMonitorFailed: true, loadedModels: [{ contextLength: 8192 }] };
+  const node2 = { online: true, status: 'HEALTH_MONITOR_FAIL', loadedModels: [{ contextLength: 8192 }] };
+  assert.strictEqual(extractRosterNodeMaxContext(node1), 0);
+  assert.strictEqual(extractRosterNodeMaxContext(node2), 0);
+});

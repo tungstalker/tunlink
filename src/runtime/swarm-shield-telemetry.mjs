@@ -18,7 +18,8 @@ const circuitBreakerState = {
   lastFailureTime: 0,
   state: 'CLOSED',
   threshold: 3,
-  cooldownMs: 10000
+  cooldownMs: 10000,
+  healthMonitorFail: false
 };
 
 export function getCircuitBreakerStatus() {
@@ -33,13 +34,14 @@ export function resetCircuitBreaker() {
 
 export async function fetchWithRetryAndCircuitBreaker(url, options = {}, fetchFn = globalThis.fetch) {
   const now = Date.now();
-  if (circuitBreakerState.state === 'OPEN') {
-    if (now - circuitBreakerState.lastFailureTime > circuitBreakerState.cooldownMs) {
-      circuitBreakerState.state = 'HALF-OPEN';
-    } else {
-      throw new Error('Circuit breaker is OPEN');
-    }
+if (circuitBreakerState.state === 'OPEN') {
+  if (now - circuitBreakerState.lastFailureTime > circuitBreakerState.cooldownMs) {
+    circuitBreakerState.state = 'HALF-OPEN';
+  } else {
+    circuitBreakerState.healthMonitorFail = true;
+    throw new Error('Circuit breaker is OPEN');
   }
+}
 
   const retries = Number(options.retries ?? 2);
   const backoffMs = Number(options.backoffMs ?? 200);
@@ -51,9 +53,12 @@ export async function fetchWithRetryAndCircuitBreaker(url, options = {}, fetchFn
       if (!res.ok && attempt < retries) {
         throw new Error(`HTTP Error: ${res.status}`);
       }
-      if (circuitBreakerState.state === 'HALF-OPEN' || circuitBreakerState.state === 'OPEN') {
-        resetCircuitBreaker();
-      }
+if (circuitBreakerState.state === 'HALF-OPEN' || circuitBreakerState.state === 'OPEN') {
+  if (!circuitBreakerState.healthMonitorFail) {
+    resetCircuitBreaker();
+  }
+  circuitBreakerState.healthMonitorFail = false;
+}
       return res;
     } catch (err) {
       lastErr = err;

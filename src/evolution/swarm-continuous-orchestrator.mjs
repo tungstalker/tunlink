@@ -215,8 +215,12 @@ export class SwarmContinuousOrchestrator {
       while (this.state.running && !this.state.paused && (cyclesCap === 0 || this.state.cycleCount < cyclesCap)) {
         this.state.cycleCount += 1;
         const cycleNum = this.state.cycleCount, cfg = this.getConfig() || {};
-        const brains = resolveBrainNodes(await Promise.resolve(this.getLinkedNodes()).catch(() => []), preferredNodeIds);
-        const primary = brains[0] || { nodeId: cfg.nodeId || '', nodeName: cfg.nodeName || 'Hub', engine: 'local-ai', model: 'self-heal' };
+        const linkedNodesRaw = await Promise.resolve(this.getLinkedNodes()).catch(() => []);
+        const brains = resolveBrainNodes(linkedNodesRaw, preferredNodeIds);
+        if (brains.length === 0 && Array.isArray(linkedNodesRaw) && linkedNodesRaw.length > 0) {
+          this._logEvent(`C#${cycleNum}: HEALTH_MONITOR_FAIL peer-not-found / offline nodes detected`);
+        }
+        const primary = brains[0] || { nodeId: cfg.nodeId || 'fallback-hub', nodeName: cfg.nodeName || 'Hub', engine: 'local-ai', model: 'self-heal' };
 
         this.state.currentPhase = 'audit'; this._save();
         await this._withFlow({ fromNodeId: cfg.nodeId || '', fromNodeName: cfg.nodeName || 'Hub', toNodeId: primary.nodeId, toNodeName: primary.nodeName, engine: primary.engine, model: primary.model || 'scanner', taskLabel: `🧬 [24/7 C#${cycleNum} • Quét lỗi] Audit dự án`, actionLabel: `Quét lỗi C#${cycleNum}`, detail: rootAbs }, async () => {
