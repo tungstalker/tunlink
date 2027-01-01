@@ -79,3 +79,25 @@ test('parseDiscoveredIssuesJson extracts valid issues and filters Layer 1', () =
   assert.strictEqual(parsed[0].file, 'src/routes/ok.mjs');
   assert.strictEqual(parsed[0].priority, 'P1');
 });
+
+test('resolveBrainNodes filters and scores online nodes correctly', () => {
+  const nodes = [
+    { nodeId: 'node-1', online: true, splashAvailable: true, activeModel: 'splash-35b', vramGb: 24 },
+    { nodeId: 'node-2', online: false, ollamaAvailable: true, activeModel: 'llama3' },
+    { nodeId: 'node-3', online: true, deviceType: 'mobile', ollamaAvailable: true, activeModel: 'llama-mobile' },
+    { nodeId: 'node-4', online: true, ollamaAvailable: true, activeModel: 'deepseek-coder' }
+  ];
+  const resolved = resolveBrainNodes(nodes, ['node-4']);
+  assert.equal(resolved.length, 1);
+  assert.equal(resolved[0].nodeId, 'node-4');
+});
+
+test('SwarmContinuousOrchestrator initialization and pause work correctly', () => {
+  const orchestrator = new SwarmContinuousOrchestrator({ dataDir: '', rootDir: '.' });
+  const status = orchestrator.getStatus();
+  assert.equal(status.ok, true);
+  assert.equal(status.running, false);
+  
+  const pauseRes = orchestrator.pause();
+  assert.equal(pauseRes.paused, true);
+});

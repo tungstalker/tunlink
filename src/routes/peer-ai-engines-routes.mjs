@@ -59,9 +59,10 @@ export async function handlePeerAiEnginesRoutes(req, res, ctx = {}) {
 
   const {
     config = {}, saveConfig, sendJson, readJsonBody, detectGpu, switchLocalAiRuntime,
-    maybeSaveValidSudoPassword, invalidateSystemProfileCache, desktopTunnelClient,
-    touchStrataActivity, syncLocalStrataInPool, stopLocalStrata, stopLocalBasalt,
-    stopLocalGpt4All, stopLocalUnsloth, stopLocalMagnitude, hostSensor,
+    maybeSaveValidSudoPassword, invalidateSystemProfileCache = () => {},
+    desktopTunnelClient = { pushProfilesNow: async () => {} },
+    touchStrataActivity = () => {}, syncLocalStrataInPool = async () => {},
+    stopLocalStrata, stopLocalBasalt, stopLocalGpt4All, stopLocalUnsloth, stopLocalMagnitude, hostSensor,
     sanitizeLocalAiConfig, applyOllamaRuntimeEnvToSystem, switchOllamaModel,
     getStrataDetails, updateLinuxStrataServiceUnit, getBasaltDetails, updateLinuxBasaltServiceUnit,
     getMagnitudeDetails, updateLinuxMagnitudeServiceUnit, getStrataIdleAutoStopMin,
