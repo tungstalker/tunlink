@@ -348,3 +348,67 @@ test('autoReleaseMergedProject skips on non-existent directory path', async () =
   assert.equal(res.skipped, true);
   assert.equal(res.reason, 'PROJECT_PATH_MISSING');
 });
+
+test('validateAutoReleaseSafety treats non-array input as empty and returns ok', () => {
+  const res = validateAutoReleaseSafety(null);
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.blockedFiles, []);
+
+  const res2 = validateAutoReleaseSafety('src/auth.mjs');
+  assert.equal(res2.ok, true);
+  assert.deepEqual(res2.blockedFiles, []);
+});
+
+test('FORBIDDEN_RELEASE_PATH_RE matches forbidden data/env/key/pem/vault paths', () => {
+  assert.equal(FORBIDDEN_RELEASE_PATH_RE.test('data/users.json'), true);
+  assert.equal(FORBIDDEN_RELEASE_PATH_RE.test('.env'), true);
+  assert.equal(FORBIDDEN_RELEASE_PATH_RE.test('foo/bar.pem'), true);
+  assert.equal(FORBIDDEN_RELEASE_PATH_RE.test('secret.key'), true);
+  assert.equal(FORBIDDEN_RELEASE_PATH_RE.test('my.vault.json'), true);
+  assert.equal(FORBIDDEN_RELEASE_PATH_RE.test('src/routes/foo.mjs'), false);
+});
+
+test('autoReleaseMergedProject succeeds without bump script and without push', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-auto-rel-'));
+  try {
+    fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ version: '2.0.0' }));
+    const mockExec = (cwd, cmd, args) => {
+      if (cmd === 'git' && args[0] === 'rev-parse') return 'deadbeef';
+      if (cmd === 'git' && args[0] === 'status') return '';
+      return '';
+    };
+    const res = await autoReleaseMergedProject({
+      projectPath: tmpDir,
+      pushRemote: '',
+      execFn: mockExec
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.released, true);
+    assert.equal(res.bumped, false);
+    assert.equal(res.version, '2.0.0');
+    assert.equal(res.pushed, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('autoReleaseMergedProject handles proposal with missing changedFiles', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-auto-rel-'));
+  try {
+    fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ version: '3.0.0' }));
+    const mockExec = (cwd, cmd, args) => {
+      if (cmd === 'git' && args[0] === 'rev-parse') return 'cafebabe';
+      return '';
+    };
+    const res = await autoReleaseMergedProject({
+      projectPath: tmpDir,
+      proposal: {},
+      pushRemote: '',
+      execFn: mockExec
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.released, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -146,3 +146,12 @@ test('normalizeRoster filters out non-object roster items and invalid capacity',
   assert.equal(normalized[1].capacity, 0);
   assert.deepEqual(normalized[1].skills, []);
 });
+
+test('selectWorker handles non-finite capacity by treating as zero', () => {
+  const roster = [
+    { id: 'w1', skills: ['node'], capacity: 10 },
+    { id: 'w2', skills: ['node'], capacity: Infinity },
+  ];
+  const selected = selectWorker(roster, 'node');
+  assert.strictEqual(selected, 'w1');
+});

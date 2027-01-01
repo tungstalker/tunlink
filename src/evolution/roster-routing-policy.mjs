@@ -17,7 +17,7 @@ export function normalizeRoster(roster) {
     if (typeof requiredSkill !== 'string' || requiredSkill.trim().length === 0) return null;
     const normalized = normalizeRoster(roster);
     const candidates = normalized.filter(
-      (w) => w.skills.includes(requiredSkill) && w.capacity > 0
+      (w) => w.skills.includes(requiredSkill) && Number.isFinite(w.capacity) && w.capacity > 0
     );
     if (candidates.length === 0) return null;
     const safeLoad = (currentLoad && typeof currentLoad === 'object' && !Array.isArray(currentLoad)) ? currentLoad : {};
