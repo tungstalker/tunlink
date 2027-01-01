@@ -66,6 +66,25 @@ export async function respondToHelpRequest(helpRequests, hid, { responseText = '
   }
 }
 
+export const helpRoutesTelemetry = {
+  requests_total: 0,
+  rejected_total: 0,
+  errors_total: 0,
+  last_error_code: ''
+};
+
+function normalizeHelpItemRecord(raw) {
+  if (!raw || typeof raw !== 'object') {
+    throw new TypeError('Invalid help request payload object');
+  }
+  return {
+    id: String(raw.id || Math.random().toString(36).slice(2)).trim(),
+    status: String(raw.status || 'open').trim(),
+    createdAt: raw.createdAt ? String(raw.createdAt) : new Date().toISOString(),
+    responseText: String(raw.responseText || '').trim()
+  };
+}
+
 export async function handleHelpRoutes(req, res, ctx = {}) {
   if (ctx.phase && ctx.phase !== 'auth') return false;
   const pathname = ctx.pathname ?? '';
@@ -77,6 +96,14 @@ export async function handleHelpRoutes(req, res, ctx = {}) {
     pathname.startsWith('/api/help-requests/')
   )) {
     return false;
+  }
+
+  helpRoutesTelemetry.requests_total++;
+  if (!ctx.helpRequests || typeof ctx.helpRequests.counts !== 'function' || typeof ctx.helpRequests.list !== 'function') {
+    helpRoutesTelemetry.errors_total++;
+    helpRoutesTelemetry.last_error_code = 'STORE_UNAVAILABLE';
+    ctx.sendJson(res, 503, { ok: false, error: { code: 'STORE_UNAVAILABLE', message: 'Help request store is missing or uninitialized.' } });
+    return true;
   }
 
   const parts = pathname.split('/').filter(Boolean);

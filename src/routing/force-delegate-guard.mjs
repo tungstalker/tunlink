@@ -184,8 +184,8 @@ const EXPLICIT_STATUS_CHECK_RE = /(?:trạng\s*thái|\bstatus\b|\bxem\b|kiểm\s
 export function evaluateForceDelegateGuard(instruction = '', { roster = [], fallbackNode = null, retryCount = 0, maxRetries = 3 } = {}) {
   try {
     const safeRetryCount = Number.isInteger(retryCount) && retryCount >= 0 ? retryCount : 0;
-    const safeMaxRetries = Number.isInteger(maxRetries) && maxRetries > 0 ? maxRetries : 3;
-    if (safeRetryCount >= safeMaxRetries) {
+    const resolvedMaxRetries = Number.isInteger(maxRetries) && maxRetries > 0 ? maxRetries : 3;
+    if (safeRetryCount >= resolvedMaxRetries) {
       return {
         allow: false,
         forceDelegate: false,

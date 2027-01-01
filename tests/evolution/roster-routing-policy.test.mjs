@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   normalizeRoster,
@@ -6,39 +6,79 @@ import {
   summarizeRoster,
 } from '../../src/evolution/roster-routing-policy.mjs';
 
-test('normalizeRoster filters invalid entries and coerces fields', () => {
-  const roster = [
-    { id: 'a', skills: ['x'], capacity: 2 },
-    { id: '', skills: ['x'] },
+test('normalizeRoster handles non-array inputs gracefully', () => {
+  assert.deepEqual(normalizeRoster(null), []);
+  assert.deepEqual(normalizeRoster(undefined), []);
+  assert.deepEqual(normalizeRoster('not-an-array'), []);
+  assert.deepEqual(normalizeRoster(123), []);
+});
+
+test('normalizeRoster cleans malformed roster entries', () => {
+  const input = [
     null,
-    { id: 'b', capacity: 1 },
+    undefined,
+    { id: 'worker-1', skills: ['js', 123], capacity: 5 },
+    { id: '', skills: ['python'], capacity: 2 },
+    { skills: ['rust'] }, // missing id
+    { id: 'worker-2', skills: 'not-an-array', capacity: 'invalid' },
   ];
-  const result = normalizeRoster(roster);
-  assert.equal(result.length, 2);
-  assert.deepEqual(result[1], { id: 'b', skills: [], capacity: 1 });
+  const normalized = normalizeRoster(input);
+  assert.equal(normalized.length, 2);
+  assert.deepEqual(normalized[0], {
+    id: 'worker-1',
+    skills: ['js', '123'],
+    capacity: 5,
+  });
+  assert.deepEqual(normalized[1], {
+    id: 'worker-2',
+    skills: [],
+    capacity: 0,
+  });
 });
 
-test('selectWorker picks least-loaded worker with the required skill', () => {
+test('selectWorker finds best candidate based on capability and load', () => {
   const roster = [
-    { id: 'a', skills: ['x'], capacity: 2 },
-    { id: 'b', skills: ['x'], capacity: 5 },
-    { id: 'c', skills: ['y'], capacity: 9 },
+    { id: 'w1', skills: ['node'], capacity: 10 },
+    { id: 'w2', skills: ['node'], capacity: 5 },
+    { id: 'w3', skills: ['python'], capacity: 10 },
   ];
-  assert.equal(selectWorker(roster, 'x', { a: 3, b: 1 }), 'b');
-  assert.equal(selectWorker(roster, 'z'), null);
+
+  // w1 and w2 match 'node'. With equal load, w1 vs w2 sorts by id alphabetically -> 'w1'.
+  const selected = selectWorker(roster, 'node');
+  assert.equal(selected, 'w1');
+
+  // If w1 has higher load than w2, w2 should be picked.
+  const selectedWithLoad = selectWorker(roster, 'node', { w1: 5, w2: 0 });
+  assert.equal(selectedWithLoad, 'w2');
 });
 
-test('selectWorker returns null for empty roster', () => {
-  assert.equal(selectWorker([], 'x'), null);
-});
-
-test('summarizeRoster aggregates capacity and unique skills', () => {
+test('selectWorker returns null when no matching worker or capacity is zero', () => {
   const roster = [
-    { id: 'a', skills: ['x', 'y'], capacity: 2 },
-    { id: 'b', skills: ['y'], capacity: 3 },
+    { id: 'w1', skills: ['node'], capacity: 0 },
+    { id: 'w2', skills: ['python'], capacity: 10 },
+  ];
+  assert.equal(selectWorker(roster, 'node'), null);
+  assert.equal(selectWorker(roster, 'ruby'), null);
+});
+
+test('selectWorker tie-breaking is deterministic by worker id when load is equal', () => {
+  const roster = [
+    { id: 'beta', skills: ['fullstack'], capacity: 5 },
+    { id: 'alpha', skills: ['fullstack'], capacity: 5 },
+    { id: 'gamma', skills: ['fullstack'], capacity: 5 },
+  ];
+  const selected = selectWorker(roster, 'fullstack');
+  assert.equal(selected, 'alpha');
+});
+
+test('summarizeRoster aggregates worker counts, capacity and unique sorted skills', () => {
+  const roster = [
+    { id: 'w1', skills: ['node', 'rust'], capacity: 4 },
+    { id: 'w2', skills: ['rust', 'python'], capacity: 6 },
+    { id: 'w3', skills: ['node'], capacity: 2 },
   ];
   const summary = summarizeRoster(roster);
-  assert.equal(summary.workerCount, 2);
-  assert.equal(summary.totalCapacity, 5);
-  assert.deepEqual(summary.uniqueSkills, ['x', 'y']);
+  assert.equal(summary.workerCount, 3);
+  assert.equal(summary.totalCapacity, 12);
+  assert.deepEqual(summary.uniqueSkills, ['node', 'python', 'rust']);
 });
