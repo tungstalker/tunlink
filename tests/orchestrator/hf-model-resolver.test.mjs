@@ -140,3 +140,25 @@ test('searchHuggingFaceGgufModels - successful search with valid mock api respon
   assert.equal(res.repoId, 'owner/model-gguf');
   assert.equal(res.tag, 'Q4_K_M');
 });
+
+test('validateAndNormalizeHuggingFacePullRef - empty input', async () => {
+  const res = await validateAndNormalizeHuggingFacePullRef('');
+  assert.equal(res.ok, false);
+  assert.match(res.reason, /không hợp lệ/);
+});
+
+test('searchHuggingFaceGgufModels - no models available', async () => {
+  const mockFetch = async () => ({
+    ok: true,
+    json: async () => []
+  });
+  const res = await searchHuggingFaceGgufModels('non-existent-model', { fetchImpl: mockFetch });
+  assert.equal(res.ok, false);
+  assert.match(res.reason, /Không tìm thấy repo/);
+});
+
+test('validateAndNormalizeHuggingFacePullRef - invalid repository format', async () => {
+  const res = await validateAndNormalizeHuggingFacePullRef('invalid-repo-format');
+  assert.equal(res.ok, false);
+  assert.match(res.reason, /không hợp lệ/);
+});
