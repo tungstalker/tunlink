@@ -122,3 +122,30 @@ test('CapabilityProvisionHook handles HITL approval flow and card management', a
   assert.equal(rejectRes.card.status, HITL_CARD_STATUS.REJECTED);
   assert.equal(rejectedCardHook.getSessionRejections('default').length, 1);
 });
+
+test('CapabilityProvisionHook handles HEALTH_MONITOR_FAIL and execution errors gracefully', async () => {
+  const planFn = async () => ({
+    plan: {
+      action: 'provision',
+      target_node_id: 'node-fail',
+      target_slot_id: 'slot-fail',
+      engine: 'llama.cpp',
+      model_id: 'fail-model',
+      reasoning: 'Testing failure recovery'
+    }
+  });
+
+  const executeFn = async () => {
+    throw new Error('HEALTH_MONITOR_FAIL');
+  };
+
+  const hook = new CapabilityProvisionHook({ planFn, executeFn });
+  const res = await hook.ensureCapability({
+    capability: 'cap:failing-cap',
+    roster: []
+  });
+
+  assert.equal(res.status, 'fallback_cloud_api');
+  assert.equal(res.fallback, true);
+  assert.equal(res.reason, 'HEALTH_MONITOR_FAIL');
+});

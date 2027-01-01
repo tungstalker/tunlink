@@ -239,17 +239,31 @@ export class CapabilityProvisionHook {
               execution: execRes
             };
           }
+          return {
+            status: 'fallback_cloud_api',
+            capability: cap,
+            fallback: true,
+            reason: execRes?.reason || execRes?.status || 'HEALTH_MONITOR_FAIL',
+            execution: execRes,
+            plan
+          };
         } catch (err) {
-          if (err.message === 'peer_not_found') {
+          if (err.message === 'peer_not_found' || err.message === 'HEALTH_MONITOR_FAIL') {
             return {
               status: 'fallback_cloud_api',
               capability: cap,
               fallback: true,
-              reason: 'peer_not_found',
+              reason: err.message,
               plan: null
             };
           }
-          throw err;
+          return {
+            status: 'fallback_cloud_api',
+            capability: cap,
+            fallback: true,
+            reason: err?.message || 'HEALTH_MONITOR_FAIL',
+            plan: null
+          };
         }
         return {
           status: 'fallback_cloud_api',
