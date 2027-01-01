@@ -2,6 +2,10 @@ export class PeerHealer {
   constructor(options = {}) {
     this.options = options;
     this.failures = new Map();
+    this.circuitBreaker = {
+      isOpen: false,
+      resetTimeout: null
+    };
   }
 
   async healPeer(peerId, retries = 3) {
@@ -13,6 +17,9 @@ export class PeerHealer {
       const err = new Error('HEALTH_MONITOR_FAIL: Peer not found in registry or unresponsive');
       err.code = 'ERR_PEER_NOT_FOUND';
       throw err;
+    }
+    if (this.circuitBreaker.isOpen) {
+      throw new Error('HEALTH_MONITOR_FAIL: Circuit breaker is open');
     }
     let attempts = 0;
     let lastError = null;
@@ -27,8 +34,10 @@ export class PeerHealer {
       } catch (err) {
         lastError = err;
         if (attempts >= retries) {
+          this.openCircuitBreaker();
           throw new Error(`HEALTH_MONITOR_FAIL: Exhausted ${retries} retry attempts for peer ${peerId}: ${err.message}`);
         }
+        await this.exponentialBackoff(attempts);
       }
     }
     throw new Error(`HEALTH_MONITOR_FAIL: Maximum retry limit reached for peer ${peerId}: ${lastError ? lastError.message : 'unknown'}`);
@@ -47,6 +56,18 @@ export class PeerHealer {
       }
     }
     return results;
+  }
+
+  openCircuitBreaker() {
+    this.circuitBreaker.isOpen = true;
+    this.circuitBreaker.resetTimeout = setTimeout(() => {
+      this.circuitBreaker.isOpen = false;
+    }, 5000); // Reset after 5 seconds
+  }
+
+  async exponentialBackoff(attempt) {
+    const delay = Math.pow(2, attempt) * 100; // Exponential backoff with base delay of 100ms
+    await new Promise(resolve => setTimeout(resolve, delay));
   }
 }
 

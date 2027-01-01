@@ -1,0 +1,95 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { handleMemoryProfilesRoutes } from '../../src/routes/memory-profiles-routes.mjs';
+
+function makeRes() {
+  const res = { statusCode: 0, body: null };
+  return res;
+}
+
+function makeCtx(overrides = {}) {
+  const profiles = [{ slug: 'default', name: 'Default' }];
+  const ctx = {
+    phase: 'auth',
+    pathname: '',
+    url: new URL('http://localhost/api/memory/state'),
+    config: { nodeId: 'node-1', nodeName: 'host', httpPort: 48788 },
+    sendJson: (res, status, body) => { res.statusCode = status; res.body = body; },
+    readJsonBody: async () => ({}),
+    dataDir: '/tmp/data',
+    rootDir: '/tmp/root',
+    localMemory: {
+      getPublicState: () => ({ items: [] }),
+      search: async () => ({ results: [] }),
+      addMemory: async (b) => ({ id: 1, ...b }),
+      reindex: async () => ({ ok: true })
+    },
+    obsidianVault: { vaultDir: '/tmp/vault' },
+    learningSignals: {},
+    selfEvolve: {},
+    resolveSwarmMemoryHostTarget: async () => ({ isRemoteHost: false, activeSwarmId: 'swarm-1' }),
+    maybeProxyMemoryToHost: async () => false,
+    getActiveSwarmId: () => 'swarm-1',
+    centralMemoryProfiles: {
+      listProfiles: () => profiles,
+      getProfile: (slug) => profiles.find((p) => p.slug === slug) || null,
+      upsertProfile: (body) => ({ ok: true, profile: { slug: body.slug || 'new', name: body.name || 'New' } }),
+      deleteProfile: async (slug) => ({ ok: true, slug })
+    },
+    enforceProfileAuth: () => true,
+    handleProfileActionRoute: async () => false,
+    buildRemoteBrainAdapter: () => ({}),
+    getAntigravitySyncStatus: async () => ({}),
+    syncToAntigravity: async () => ({}),
+    handleBrainApiRequest: async () => {},
+    profileSessions: {
+      extractClientIdFromRequest: () => 'client-1',
+      getClientSession: () => ({ activeProfile: 'default', expiresAt: 0 }),
+      extractTokenFromRequest: () => '',
+      validateSession: () => true,
+      lockProfile: () => {}
+    },
+    profileSettingsStore: {
+      getSettings: () => ({}),
+      updateSettings: () => ({ ok: true }),
+      deleteSettings: () => {}
+    },
+    ownerSovereignty: { requireOwnerSession: () => ({ ok: true }) }
+  };
+  return { ...ctx, ...overrides };
+}
+
+function makeReq(method) {
+  return { method, headers: {} };
+}
+
+test('handleMemoryProfilesRoutes returns false for non-memory path', async () => {
+  const ctx = makeCtx({ pathname: '/api/other', url: new URL('http://localhost/api/other') });
+  const res = makeRes();
+  const out = await handleMemoryProfilesRoutes(makeReq('GET'), res, ctx);
+  assert.equal(out, false);
+});
+
+test('handleMemoryProfilesRoutes GET /api/memory/state returns 200', async () => {
+  const ctx = makeCtx({ pathname: '/api/memory/state', url: new URL('http://localhost/api/memory/state') });
+  const res = makeRes();
+  const out = await handleMemoryProfilesRoutes(makeReq('GET'), res, ctx);
+  assert.equal(out, true);
+  assert.equal(res.statusCode, 200);
+});
+
+test('handleMemoryProfilesRoutes GET /api/memory/profiles returns 200', async () => {
+  const ctx = makeCtx({ pathname: '/api/memory/profiles', url: new URL('http://localhost/api/memory/profiles') });
+  const res = makeRes();
+  const out = await handleMemoryProfilesRoutes(makeReq('GET'), res, ctx);
+  assert.equal(out, true);
+  assert.equal(res.statusCode, 200);
+});
+
+test('handleMemoryProfilesRoutes should handle DELETE /api/memory/profiles/:slug', async () => {
+  const ctx = makeCtx({ pathname: '/api/memory/profiles/test-slug', url: new URL('http://localhost/api/memory/profiles/test-slug') });
+  const res = makeRes();
+  const out = await handleMemoryProfilesRoutes(makeReq('DELETE'), res, ctx);
+  assert.equal(out, true);
+  assert.equal(res.statusCode, 200);
+});
