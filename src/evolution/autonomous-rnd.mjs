@@ -25,8 +25,12 @@ function truncateQuery(str = '', max = 160) {
   return clean.length <= max ? clean : `${clean.slice(0, max - 3).trim()}...`;
 }
 
-export function buildAutonomousResearchQuery({ openBugs = [], snapshot = {}, notes = '' } = {}) {
-  const bugs = Array.isArray(openBugs) ? openBugs : [];
+export function buildAutonomousResearchQuery(options = {}) {
+  const safeOptions = options && typeof options === 'object' ? options : {};
+  const openBugs = Array.isArray(safeOptions.openBugs) ? safeOptions.openBugs : [];
+  const snapshot = safeOptions.snapshot && typeof safeOptions.snapshot === 'object' ? safeOptions.snapshot : {};
+  const notes = safeOptions.notes;
+  const bugs = openBugs;
   if (bugs.length > 0) {
     const top = bugs[0] || {};
     const title = sanitizeForSearch(top.title || top.message || '');
@@ -51,15 +55,15 @@ export function buildAutonomousResearchQuery({ openBugs = [], snapshot = {}, not
   return 'Node.js distributed AI swarm performance optimization best practices';
 }
 
-export function shouldTriggerAutonomousDevelop({
-  enabled = false,
-  hostState = 'IDLE',
-  peerHealingActive = false,
-  diskOk = true,
-  testsOk = true,
-  recentAutoReleases = 0,
-  maxReleasesPerWindow = 4
-} = {}) {
+export function shouldTriggerAutonomousDevelop(options = {}) {
+  const safeOpts = options && typeof options === 'object' ? options : {};
+  const enabled = Boolean(safeOpts.enabled);
+  const hostState = safeOpts.hostState;
+  const peerHealingActive = Boolean(safeOpts.peerHealingActive);
+  const diskOk = safeOpts.diskOk !== false;
+  const testsOk = safeOpts.testsOk !== false;
+  const recentAutoReleases = Number(safeOpts.recentAutoReleases || 0);
+  const maxReleasesPerWindow = Number(safeOpts.maxReleasesPerWindow || 4);
   if (!enabled) {
     return { allow: false, reason: 'DISABLED' };
   }
@@ -344,8 +348,12 @@ export function buildSwarmResearchFanOutSubtasks({ snapshot = {}, openBugs = [],
   ];
 }
 
-export function shouldEscalateNodeOffline({ nodeId = '', reason = '', updaterStatus = '' } = {}) {
-  if (typeof nodeId !== 'string' || !nodeId.trim()) return false;
+export function shouldEscalateNodeOffline(options = {}) {
+  const safeOpts = options && typeof options === 'object' ? options : {};
+  const nodeId = typeof safeOpts.nodeId === 'string' ? safeOpts.nodeId : (safeOpts.nodeId ? String(safeOpts.nodeId) : '');
+  const reason = safeOpts.reason;
+  const updaterStatus = safeOpts.updaterStatus;
+  if (!nodeId || !nodeId.trim()) return false;
   if (/^(updating|restarting|applying)$/i.test(String(updaterStatus || '').trim())) return false;
   if (/(update[-_ ]?restart|shutdown|manual[-_ ]?stop|graceful|planned)/i.test(String(reason || ''))) return false;
   return true;

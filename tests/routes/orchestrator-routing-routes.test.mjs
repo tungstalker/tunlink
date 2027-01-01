@@ -372,3 +372,33 @@ test('handleOrchestratorRoutingRoutes returns 400 on invalid JSON body', async (
   assert.strictEqual(payload.ok, false);
   assert.strictEqual(payload.code, 'INVALID_JSON');
 });
+
+test('handleOrchestratorRoutingRoutes - gracefully handles peer_not_found / HEALTH_MONITOR_FAIL during state resolution', async () => {
+  const req = { method: 'PATCH', headers: {} };
+  let status = null;
+  let payload = null;
+  const res = {};
+  const settingsStore = {
+    updateSettings: (profileId, patch) => ({
+      ok: true,
+      settings: { orchestrator_brain: patch.orchestrator_brain }
+    })
+  };
+  const ctx = {
+    phase: 'auth',
+    pathname: '/api/routing/orchestrator',
+    profileSettingsStore: settingsStore,
+    url: new URL('http://localhost/api/routing/orchestrator'),
+    readJsonBody: async () => ({ mode: 'adaptive', taskType: 'general' }),
+    resolveOrchestratorBrainState: async () => {
+      throw new Error('HEALTH_MONITOR_FAIL: peer_not_found for node-77');
+    },
+    sendJson: (r, s, p) => { status = s; payload = p; }
+  };
+  const handled = await handleOrchestratorRoutingRoutes(req, res, ctx);
+  assert.strictEqual(handled, true);
+  assert.strictEqual(status, 200);
+  assert.strictEqual(payload.ok, true);
+  assert.strictEqual(payload.status, 'degraded');
+  assert.match(payload.warning, /HEALTH_MONITOR_FAIL/);
+});

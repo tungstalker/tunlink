@@ -135,7 +135,12 @@ export async function handleOrchestratorRoutingRoutes(req, res, ctx = {}) {
         ? await ctx.resolveOrchestratorBrainState(null, String(body?.taskType || 'general').trim(), profileId)
         : { config: savedConfig, resolved: null, candidates: [] };
     } catch (err) {
-      state = { config: savedConfig, resolved: null, candidates: [], error: String(err?.message || 'resolution warning') };
+      const errMsg = String(err?.message || 'resolution warning');
+      if (errMsg.includes('peer_not_found') || errMsg.includes('HEALTH_MONITOR_FAIL')) {
+        state = { config: savedConfig, resolved: null, candidates: [], warning: errMsg, status: 'degraded' };
+      } else {
+        state = { config: savedConfig, resolved: null, candidates: [], error: errMsg };
+      }
     }
     sendJson(res, 200, { ok: true, profile_id: profileId, ...state });
     return true;

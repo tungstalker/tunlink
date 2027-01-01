@@ -127,3 +127,20 @@ test('autonomous-rnd: shouldEscalateNodeOffline correctly evaluates node state a
   assert.strictEqual(shouldEscalateNodeOffline({ nodeId: 'node-1', reason: 'graceful shutdown' }), false, 'Graceful shutdown reason should not escalate');
   assert.strictEqual(shouldEscalateNodeOffline({ nodeId: 'node-1', reason: 'crash', updaterStatus: 'idle' }), true, 'Unexpected crash should escalate');
 });
+
+test('autonomous-rnd: shouldTriggerAutonomousDevelop handles null/undefined inputs gracefully', () => {
+  const res = shouldTriggerAutonomousDevelop(null);
+  assert.strictEqual(res.allow, false);
+  assert.strictEqual(res.reason, 'DISABLED');
+});
+
+test('autonomous-rnd: shouldEscalateNodeOffline handles null/undefined inputs gracefully', () => {
+  const res = shouldEscalateNodeOffline(null);
+  assert.strictEqual(res, false);
+});
+
+test('autonomous-rnd: buildAutonomousResearchQuery handles null/undefined inputs gracefully', () => {
+  const q = buildAutonomousResearchQuery(null);
+  assert.ok(typeof q === 'string');
+  assert.ok(q.length > 0);
+});

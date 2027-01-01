@@ -244,3 +244,12 @@ test('escalation-bridge extra coverage for failure branch and edge inputs', () =
   });
   assert.ok(payload.blockerError.includes('too large'));
 });
+
+test('escalation-bridge boundary validation and extra resilience checks', () => {
+  const tracker = new EvolutionStrikeTracker({ maxStrikes: 3 });
+  const failureInfo = tracker.recordFailure('resilience-task', { reason: 'boundary test', tier: 3, decision: 'BLOCKED' });
+  assert.strictEqual(failureInfo.strikes, 1);
+  assert.strictEqual(failureInfo.shouldEscalate, false);
+  const cleanTitleResult = stripEscalationTitlePrefixes('Khắc phục lỗi: Boundary check failure (iss-555)');
+  assert.strictEqual(cleanTitleResult, 'Boundary check failure');
+});
