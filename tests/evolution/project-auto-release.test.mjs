@@ -276,3 +276,43 @@ test('autoReleaseMergedProject blocks on unsafe changedFiles in proposal', async
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('validateAutoReleaseSafety allows safe relative files and blocks layer 1 / secret files', () => {
+  const safe = validateAutoReleaseSafety(['src/routes/foo.mjs', 'public/app.js']);
+  assert.equal(safe.ok, true);
+  assert.deepEqual(safe.blockedFiles, []);
+
+  const blocked = validateAutoReleaseSafety(['src/auth.mjs', 'data/users.json', 'config.key']);
+  assert.equal(blocked.ok, false);
+  assert.ok(blocked.blockedFiles.includes('src/auth.mjs'));
+  assert.ok(blocked.blockedFiles.includes('data/users.json'));
+  assert.ok(blocked.blockedFiles.includes('config.key'));
+});
+
+test('autoReleaseMergedProject handles missing or invalid projectPath safely', async () => {
+  const res1 = await autoReleaseMergedProject();
+  assert.equal(res1.ok, false);
+  assert.equal(res1.skipped, true);
+  assert.equal(res1.reason, 'PROJECT_PATH_MISSING');
+
+  const res2 = await autoReleaseMergedProject({ projectPath: '' });
+  assert.equal(res2.ok, false);
+  assert.equal(res2.skipped, true);
+  assert.equal(res2.reason, 'PROJECT_PATH_MISSING');
+
+  const res3 = await autoReleaseMergedProject({ projectPath: '/non/existent/path/xyz-abc-123' });
+  assert.equal(res3.ok, false);
+  assert.equal(res3.skipped, true);
+  assert.equal(res3.reason, 'PROJECT_PATH_MISSING');
+});
+
+test('autoReleaseMergedProject blocks protected or forbidden files in proposal', async () => {
+  const res = await autoReleaseMergedProject({
+    projectPath: process.cwd(),
+    proposal: { changedFiles: ['src/secret-guard.mjs'] }
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.skipped, true);
+  assert.equal(res.reason, 'PROTECTED_OR_FORBIDDEN_FILE');
+  assert.ok(res.blockedFiles.includes('src/secret-guard.mjs'));
+});

@@ -58,14 +58,15 @@ function readPackageVersion(rootAbs) {
   }
 }
 
-export async function autoReleaseMergedProject({
-  projectPath,
-  proposal = {},
-  baseBranch = 'main',
-  pushRemote = 'origin',
-  runVerifyFn = null,
-  execFn = null
-} = {}) {
+export async function autoReleaseMergedProject(options = {}) {
+  const {
+    projectPath = '',
+    proposal = {},
+    baseBranch = 'main',
+    pushRemote = 'origin',
+    runVerifyFn = null,
+    execFn = null
+  } = (options && typeof options === 'object' ? options : {});
   const rawProjectPath = String(projectPath || '').trim();
   if (!rawProjectPath) {
     return { ok: false, skipped: true, reason: 'PROJECT_PATH_MISSING' };

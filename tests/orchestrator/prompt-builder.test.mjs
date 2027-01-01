@@ -175,3 +175,34 @@ test('smartProjectResolver and capability edge cases in prompt builder helpers',
   const feedbackMalformed = extractFeedbackTagsFromReply('[tunlink-feedback]malformed json[/tunlink-feedback]');
   assert.strictEqual(feedbackMalformed.length, 0);
 });
+
+test('additional edge cases for prompt-builder helper branches', () => {
+  const res = buildDirectSystemPrompt({
+    nodeName: 'ExtraNode',
+    instruction: 'audit full architecture and refactor core subsystem',
+    projectId: 'proj-999',
+    activeNumCtx: 16384,
+    identityHotHeader: 'ID_HEAD',
+    projectContextHint: 'PROJ_HINT',
+    cloudHint: 'CLOUD_HINT',
+    vmHint: 'VM_HINT',
+    toolsHint: 'TOOLS_HINT',
+    guideHint: 'GUIDE_HINT',
+    authOtpHint: 'AUTH_HINT',
+    incidentHint: 'INCIDENT_HINT',
+    skillsRulesHint: 'SKILLS_HINT',
+    memoryHint: 'MEM_HINT',
+    liveTelemetryHint: 'TELEMETRY_HINT',
+    activeProfileContextHint: 'PROFILE_HINT'
+  });
+  assert.strictEqual(typeof res, 'string');
+  assert.ok(res.includes('ID_HEAD'));
+  assert.ok(res.includes('CLOUD_HINT'));
+
+  const phoneReqs = extractPhoneVerifyRequestsFromReply('[phone-verify]{"email":"phone@gmail.com","service":"CLI"}[/phone-verify]');
+  assert.strictEqual(phoneReqs.length, 1);
+  assert.strictEqual(phoneReqs[0].email, 'phone@gmail.com');
+
+  const emptyOtp = extractOtpRequestsFromReply('');
+  assert.deepStrictEqual(emptyOtp, []);
+});
