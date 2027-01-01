@@ -64,3 +64,26 @@ test('buildInterAiHandoffBlock generates valid summary', () => {
   assert.ok(result.includes('Node-B'));
   assert.ok(result.includes('BẢNG GIAO TIẾP SWARM'));
 });
+
+test('prepareSubtaskExecutionInput handles large instruction truncation', () => {
+  const sub = { instruction: 'A'.repeat(5000) };
+  const ctx = { skillsRulesHint: 'B'.repeat(4000) };
+  const result = prepareSubtaskExecutionInput(sub, ctx);
+  // instruction should contain sub.instruction (5000) + skillsRulesHint (truncated to 3600)
+  assert.ok(result.instruction.length > 8000);
+  assert.ok(result.instruction.includes('B'.repeat(3600)));
+});
+
+test('isCliOrShellFailoverEligible handles complex error strings', () => {
+  const complexError = { output: 'Error: rate limit reached, please try again in 5 minutes' };
+  assert.strictEqual(isCliOrShellFailoverEligible('claude', complexError), true);
+  
+  const nonEligible = { output: 'Everything is fine' };
+  assert.strictEqual(isCliOrShellFailoverEligible('claude', nonEligible), false);
+});
+
+test('buildInterAiHandoffBlock handles empty roster and job gracefully', () => {
+  const result = buildInterAiHandoffBlock({}, {}, new Map(), []);
+  assert.ok(result.includes('=== BẢNG GIAO TIẾP SWARM'));
+  assert.ok(!result.includes('Các máy AI đồng đội'));
+});
