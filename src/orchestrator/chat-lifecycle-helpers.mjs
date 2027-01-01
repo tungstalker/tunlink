@@ -219,22 +219,28 @@ export function formatRelativeShortTime(isoOrMs, nowMs = Date.now()) {
  * Execute a chat lifecycle turn with rigorous timeout, abort handling, stream rejection paths,
  * client disconnect cleanup, and structured lifecycle error reporting.
  */
-export function normalizeLifecycleError(err, { aborted = false } = {}) {
+export function normalizeLifecycleError(err, { aborted = false, healthMonitorFail = false } = {}) {
   const wrapped = err instanceof Error ? err : new Error(String(err || 'Unknown chat lifecycle error'));
   if (!wrapped.code) {
-    wrapped.code = aborted ? 'ERR_CHAT_ABORTED' : 'ERR_CHAT_LIFECYCLE_FAILURE';
+    if (healthMonitorFail) {
+      wrapped.code = 'ERR_HEALTH_MONITOR_FAIL';
+    } else {
+      wrapped.code = aborted ? 'ERR_CHAT_ABORTED' : 'ERR_CHAT_LIFECYCLE_FAILURE';
+    }
   }
   if (wrapped.retryable === undefined) {
     wrapped.retryable = Boolean(
       wrapped.code === 'ERR_CHAT_TIMEOUT' ||
       wrapped.code === 'ERR_CHAT_ABORTED' ||
-      /network|timeout|econnreset|etimedout/i.test(wrapped.message)
+      wrapped.code === 'ERR_HEALTH_MONITOR_FAIL' ||
+      /network|timeout|econnreset|etimedout|health/i.test(wrapped.message)
     );
   }
   return {
     code: String(wrapped.code || 'ERR_CHAT_LIFECYCLE_FAILURE'),
     message: String(wrapped.message || 'Unknown error'),
     retryable: Boolean(wrapped.retryable),
+    healthMonitorFail: Boolean(healthMonitorFail || wrapped.code === 'ERR_HEALTH_MONITOR_FAIL'),
     timestamp: Date.now()
   };
 }

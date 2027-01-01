@@ -502,3 +502,14 @@ describe('normalizeLifecycleError', () => {
     assert.equal(typeof res.timestamp, 'number');
   });
 });
+
+describe('normalizeLifecycleError HEALTH_MONITOR_FAIL handling', () => {
+  it('normalizes health monitor fail errors correctly', () => {
+    const err = new Error('Peer health check failure detected');
+    const res = normalizeLifecycleError(err, { healthMonitorFail: true });
+    assert.equal(res.code, 'ERR_HEALTH_MONITOR_FAIL');
+    assert.equal(res.retryable, true);
+    assert.equal(res.healthMonitorFail, true);
+    assert.equal(typeof res.timestamp, 'number');
+  });
+});

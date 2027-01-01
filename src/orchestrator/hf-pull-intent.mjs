@@ -72,10 +72,12 @@ export function stitchContinuationText(base = '', extra = '') {
 }
 
 export function parseDirectOllamaPullIntent(text = '') {
-  if (typeof text !== 'string' && typeof text !== 'number' && typeof text !== 'boolean') return null;
-  const s = String(text || '').trim();
-  if (!s) return null;
-  if (shouldSkipOllamaPullFastPath(s)) return null;
+  try {
+    if (text === null || text === undefined) return null;
+    if (typeof text !== 'string' && typeof text !== 'number' && typeof text !== 'boolean') return null;
+    const s = String(text || '').trim();
+    if (!s) return null;
+    if (shouldSkipOllamaPullFastPath(s)) return null;
   const preferredQuant = extractPreferredQuantFromText(s);
   const hasPullVerb = /(tải|download|pull|kéo|nạp|cài(?:\s+đặt)?|install|thêm)/i.test(s);
   const hasModelContext = Boolean(
@@ -172,6 +174,9 @@ export function parseDirectOllamaPullIntent(text = '') {
     }
   }
 
-  if (!rawRef) return null;
-  return { matched: true, rawRef, isHuggingFace, explicitTag };
+    if (!rawRef) return null;
+    return { matched: true, rawRef, isHuggingFace, explicitTag };
+  } catch (err) {
+    return null;
+  }
 }

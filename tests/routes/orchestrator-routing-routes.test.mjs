@@ -213,3 +213,34 @@ test('handleOrchestratorRoutingRoutes - settingsStore update failure returns cor
   assert.equal(dataSent.ok, false);
   assert.equal(dataSent.error, 'Unprocessable settings');
 });
+
+test('handleOrchestratorRoutingRoutes - GET request with resolveOrchestratorBrainState custom function', async () => {
+  const req = { method: 'GET' };
+  const res = {};
+  let statusSent, dataSent;
+  const store = {
+    getConfig: () => ({ mode: 'adaptive' })
+  };
+  const ctx = {
+    phase: 'auth',
+    pathname: '/api/routing/orchestrator',
+    url: new URL('http://localhost/api/routing/orchestrator?taskType=general'),
+    orchestratorBrainStore: store,
+    resolveOrchestratorBrainState: async (storeRef, taskType, profileId) => ({
+      config: { mode: 'custom-resolved' },
+      resolved: { model: 'test-model' },
+      candidates: ['test-model']
+    }),
+    sendJson: (r, status, data) => {
+      statusSent = status;
+      dataSent = data;
+    }
+  };
+  const handled = await handleOrchestratorRoutingRoutes(req, res, ctx);
+  assert.equal(handled, true);
+  assert.equal(statusSent, 200);
+  assert.equal(dataSent.ok, true);
+  assert.equal(dataSent.profile_id, 'default');
+  assert.deepEqual(dataSent.config, { mode: 'custom-resolved' });
+  assert.deepEqual(dataSent.resolved, { model: 'test-model' });
+});
