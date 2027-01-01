@@ -55,3 +55,27 @@ test('evaluateChangedFilesPolicy handles edge cases', () => {
   assert.strictEqual(result.allowed, false);
   assert.strictEqual(result.decision, 'BLOCK_LAYER1');
 });
+
+test('evaluateChangedFilesPolicy handles mixed tiers and actor permissions', () => {
+  const mixedFiles = ['src/auth.mjs', 'src/routing/index.mjs', 'assets/data.json'];
+  
+  // Test as local-ai (should block Layer 1)
+  const resultAi = evaluateChangedFilesPolicy(mixedFiles, { actor: 'local-ai' });
+  assert.strictEqual(resultAi.allowed, false);
+  assert.strictEqual(resultAi.decision, 'BLOCK_LAYER1');
+  assert.ok(resultAi.layer1Files.includes('src/auth.mjs'));
+
+  // Test as human (should require approval for Layer 1/2)
+  const resultHuman = evaluateChangedFilesPolicy(mixedFiles, { actor: 'admin' });
+  assert.strictEqual(resultHuman.allowed, true);
+  assert.strictEqual(resultHuman.decision, 'REQUIRE_APPROVAL');
+  assert.ok(resultHuman.layer1Files.includes('src/auth.mjs'));
+  assert.ok(resultHuman.layer2Files.includes('src/routing/index.mjs'));
+});
+
+test('evaluateChangedFilesPolicy handles Layer 2 only changes', () => {
+  const result = evaluateChangedFilesPolicy(['src/evolution/tier-policy.mjs'], { actor: 'local-ai' });
+  assert.strictEqual(result.allowed, true);
+  assert.strictEqual(result.tier, 2);
+  assert.strictEqual(result.decision, 'REQUIRE_APPROVAL');
+});

@@ -402,3 +402,18 @@ test('handleOrchestratorRoutingRoutes - gracefully handles peer_not_found / HEAL
   assert.strictEqual(payload.status, 'degraded');
   assert.match(payload.warning, /HEALTH_MONITOR_FAIL/);
 });
+
+test('handleOrchestratorRoutingRoutes - returns false for unsupported method on matching path', async () => {
+  const req = { method: 'DELETE' };
+  const res = {};
+  let jsonCalled = false;
+  const ctx = {
+    phase: 'auth',
+    pathname: '/api/routing/orchestrator',
+    orchestratorBrainStore: { getConfig: () => ({ mode: 'adaptive' }) },
+    sendJson: () => { jsonCalled = true; }
+  };
+  const handled = await handleOrchestratorRoutingRoutes(req, res, ctx);
+  assert.strictEqual(handled, false);
+  assert.strictEqual(jsonCalled, false);
+});

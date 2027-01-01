@@ -227,3 +227,17 @@ test('buildWorklogIncidentPromptBlock includes warning entries and feedback hint
   assert.ok(block.includes('Slow query'));
   assert.ok(block.includes('tunlink-feedback'));
 });
+
+test('prompt-builder edge cases for empty inputs and malformed data', () => {
+  assert.strictEqual(buildDirectSystemPrompt({ instruction: '' }).length > 0, true);
+  assert.strictEqual(estimateTextTokens(null), 0);
+  assert.strictEqual(estimateTextTokens(undefined), 0);
+  assert.deepStrictEqual(extractFeedbackTagsFromReply(null), []);
+  assert.deepStrictEqual(extractOtpRequestsFromReply(undefined), []);
+  assert.deepStrictEqual(extractPhoneVerifyRequestsFromReply(''), []);
+});
+
+test('buildWorklogIncidentPromptBlock handles null or empty worklog gracefully', () => {
+  assert.strictEqual(buildWorklogIncidentPromptBlock(null), '');
+  assert.strictEqual(buildWorklogIncidentPromptBlock({ list: () => [] }), '');
+});
