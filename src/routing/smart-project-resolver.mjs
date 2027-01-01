@@ -104,18 +104,49 @@ function scoreProject({ project, normPrompt, promptTokens, normHistory, activePr
   return score;
 }
 
-export function resolveTargetProjectForPrompt({
-  prompt = '',
-  history = [],
-  projects = [],
-  activeProjectSlug = '',
-  explicitProjectSlug = '',
-  quickMediaOverride = false,
-  workspaceRoot = '',
-  mediaKind = 'image'
-} = {}) {
-  const safePrompt = typeof prompt === 'string' ? prompt : (prompt != null ? String(prompt) : '');
-  const safeProjects = Array.isArray(projects) ? projects.filter((p) => p && (p.slug || p.name)) : [];
+function normalizeResolverInput(opts = {}) {
+  if (!opts || typeof opts !== 'object') {
+    return {
+      prompt: '',
+      history: [],
+      projects: [],
+      activeProjectSlug: '',
+      explicitProjectSlug: '',
+      quickMediaOverride: false,
+      workspaceRoot: '',
+      mediaKind: 'image'
+    };
+  }
+  return {
+    prompt: typeof opts.prompt === 'string' ? opts.prompt : (opts.prompt != null ? String(opts.prompt) : ''),
+    history: Array.isArray(opts.history) ? opts.history : [],
+    projects: Array.isArray(opts.projects) ? opts.projects.filter((p) => p && (p.slug || p.name)) : [],
+    activeProjectSlug: typeof opts.activeProjectSlug === 'string' ? opts.activeProjectSlug : '',
+    explicitProjectSlug: typeof opts.explicitProjectSlug === 'string' ? opts.explicitProjectSlug : '',
+    quickMediaOverride: Boolean(opts.quickMediaOverride),
+    workspaceRoot: typeof opts.workspaceRoot === 'string' ? opts.workspaceRoot : '',
+    mediaKind: typeof opts.mediaKind === 'string' ? opts.mediaKind : 'image'
+  };
+}
+
+export function resolveTargetProjectForPrompt(rawOpts = {}) {
+  let input;
+  try {
+    input = normalizeResolverInput(rawOpts);
+  } catch (err) {
+    return {
+      status: 'error',
+      code: 'RESOLVER_INPUT_INVALID',
+      confidence: 0,
+      project: null,
+      targetDir: '',
+      badge: '⚠️ Lỗi tham số phân tích',
+      reason: err?.message || 'invalid_input'
+    };
+  }
+
+  const { prompt, history, projects: safeProjects, activeProjectSlug, explicitProjectSlug, quickMediaOverride, workspaceRoot, mediaKind } = input;
+  const safePrompt = prompt;
 
   if (quickMediaOverride || explicitProjectSlug === '__quick_media__' || explicitProjectSlug === '_quick-media') {
     return {

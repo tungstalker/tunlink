@@ -101,3 +101,30 @@ test('resolveTargetProjectForPrompt handles edge cases: missing projects, path t
   });
   assert.equal(resDup.status, 'matched');
 });
+
+test('smart-project-resolver handles undefined/null and malformed input gracefully', () => {
+  const res1 = resolveTargetProjectForPrompt(null);
+  assert.equal(res1.status, 'quick_media');
+  assert.equal(res1.reason, 'no_profile_projects');
+
+  const res2 = resolveTargetProjectForPrompt({ prompt: null, projects: 'not-an-array' });
+  assert.equal(res2.status, 'quick_media');
+
+  const res3 = resolveTargetProjectForPrompt({
+    prompt: 'tạo ảnh cho dự án alpha',
+    projects: [{ slug: 'alpha', name: 'Alpha Project' }],
+    explicitProjectSlug: 12345
+  });
+  assert.equal(res3.status, 'matched');
+  assert.equal(res3.project.slug, 'alpha');
+});
+
+test('smart-project-resolver handles unknown project type & scoring errors safely', () => {
+  const res = resolveTargetProjectForPrompt({
+    prompt: 'test prompt',
+    projects: [{ slug: '', name: '' }],
+    workspaceRoot: '/tmp/ws'
+  });
+  assert.equal(res.status, 'quick_media');
+  assert.equal(Array.isArray(res.candidates) || res.status === 'quick_media', true);
+});

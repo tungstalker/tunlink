@@ -71,3 +71,32 @@ test('SwarmContinuousOrchestrator - getStatus, pause, and start24x7 error handli
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
+
+test('SwarmContinuousOrchestrator - start24x7 with valid project path and mock nodes runs successfully', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swarm-run-'));
+  const orchestrator = new SwarmContinuousOrchestrator({
+    dataDir: tmpDir,
+    rootDir: tmpDir,
+    maxCycles: 1,
+    sleepFn: () => {},
+    getLinkedNodes: () => [
+      { nodeId: 'node-1', platform: 'darwin', online: true, ollamaAvailable: true, models: ['llama3'] }
+    ],
+    getConfig: () => ({ nodeId: 'hub-1', nodeName: 'Hub' }),
+    healQueue: {
+      rescanProjectAsync: async () => {},
+      getNextPendingItems: () => []
+    }
+  });
+
+  const res = await orchestrator.start24x7({ projectPath: tmpDir, maxCycles: 1 });
+  assert.equal(res.ok, true);
+  assert.equal(res.stopReason, 'MAX_CYCLES_REACHED');
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('parseDiscoveredIssuesJson - handles empty input and malformed json gracefully', () => {
+  assert.deepEqual(parseDiscoveredIssuesJson('', []), []);
+  assert.deepEqual(parseDiscoveredIssuesJson('not json at all', []), []);
+});

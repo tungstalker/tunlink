@@ -1264,7 +1264,7 @@
   }
 
   function syncThemeUi() {
-    const meta = (THEME_META && THEME_META.electric) || { btn: 'Theme', sparkBtn: 'Spark' };
+    const meta = (typeof THEME_META !== 'undefined' && THEME_META && THEME_META.electric) ? THEME_META.electric : { btn: 'Theme', sparkBtn: 'Spark' };
     const stage = document.getElementById('topo-stage');
     if (stage) {
       stage.dataset.topoTheme = 'electric';
