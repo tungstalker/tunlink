@@ -82,3 +82,12 @@ test('PeerHealer rejects requests when circuit breaker is open', async () => {
   // Cleanup
   clearTimeout(healer.circuitBreaker.resetTimeout);
 });
+
+test('monitorPeers continues gracefully when a peer is not found', async () => {
+  const healer = new PeerHealer();
+  const results = await healer.monitorPeers(['peer-not-found', 'node-valid']);
+  assert.strictEqual(results.length, 2);
+  assert.strictEqual(results[0].status, 'failed');
+  assert.match(results[0].error, /HEALTH_MONITOR_FAIL: Peer not found/);
+  assert.strictEqual(results[1].status, 'healed');
+});

@@ -61,7 +61,12 @@ test('isLowInfoTitle identifies low info and empty titles', () => {
 
 test('buildCleanHeuristicTitle extracts and cleans titles', () => {
   assert.strictEqual(buildCleanHeuristicTitle(''), '');
-  assert.strictEqual(buildCleanHeuristicTitle('Hello friend, how are you?'), 'friend, how are you?');
+  assert.strictEqual(buildCleanHeuristicTitle('Hello, how are you?'), 'how are you?');
+  const longText = 'a'.repeat(200);
+  const longResult = buildCleanHeuristicTitle(longText);
+  assert.ok(longResult.length <= 57);
+  assert.ok(longResult.endsWith('…'));
+
   const daily = '[Daily Task: "Fix Database Leak"]';
   assert.strictEqual(buildCleanHeuristicTitle(daily), '📅 Fix Database Leak');
 });
