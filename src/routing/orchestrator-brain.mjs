@@ -60,7 +60,10 @@ export function shortModelLabel(modelId = '') {
 }
 
 export function getLedgerTokPerSec(ledger, nodeId = '', modelId = '') {
-  if (!ledger || typeof ledger.listActive !== 'function') return 0;
+  if (!ledger || typeof ledger.listActive !== 'function') {
+  console.error('Invalid ledger provided to getLedgerTokPerSec:', ledger);
+  return 0;
+}
   const wantNode = String(nodeId || '').trim().toLowerCase();
   const wantModel = String(modelId || '').trim().toLowerCase();
   let best = 0;

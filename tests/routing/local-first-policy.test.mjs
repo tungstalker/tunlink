@@ -69,3 +69,25 @@ test('getM6Status computes metrics without throwing', () => {
   const status = getM6Status('not-an-array');
   assert.deepStrictEqual(status, { totalM6: 0, availableM6: 0, names: [] });
 });
+
+test('getAvailableMacMiniM6 handles non-array inputs and filters correctly', () => {
+  assert.deepStrictEqual(getAvailableMacMiniM6(null), []);
+  assert.deepStrictEqual(getAvailableMacMiniM6({}), []);
+  const validNode = { nodeName: 'Quangs-Mac-Mini.local', splashActive: true, slots: 0 };
+  const invalidNode = { nodeName: 'Random-PC', online: true, slots: 0 };
+  const res = getAvailableMacMiniM6([validNode, invalidNode]);
+  assert.strictEqual(res.length, 1);
+  assert.strictEqual(res[0].nodeName, 'Quangs-Mac-Mini.local');
+});
+
+test('getM6Status computes status for valid nodes array', () => {
+  const nodes = [
+    { nodeName: 'Quangs-Mac-Mini.local', splashActive: true, slots: 0 },
+    { nodeName: 'Tungs-Mac-Mini.local', splashActive: false, slots: 4 },
+    { nodeName: 'Other-Node.local', online: true, slots: 0 }
+  ];
+  const status = getM6Status(nodes);
+  assert.strictEqual(status.totalM6, 2);
+  assert.strictEqual(status.availableM6, 1);
+  assert.deepStrictEqual(status.names, ['Quangs-Mac-Mini.local']);
+});

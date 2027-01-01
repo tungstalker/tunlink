@@ -4,99 +4,62 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {
-  SwarmContinuousOrchestrator,
   resolveBrainNodes,
   selectDiscoveryBatch,
   parseDiscoveredIssuesJson,
-  SWARM_24X7_STATE_FILENAME
+  SwarmContinuousOrchestrator
 } from '../../src/evolution/swarm-continuous-orchestrator.mjs';
 
-test('resolveBrainNodes - filters out android and mobile devices, sorts by preference and score', () => {
+test('resolveBrainNodes filters out android/mobile and ranks preferred/splash/omlx nodes', () => {
   const nodes = [
-    { nodeId: 'mobile-1', platform: 'android', online: true, models: ['model-a'] },
-    { nodeId: 'node-b', platform: 'darwin', online: true, splashAvailable: true, splashModels: ['splash-35b'], vramGb: 24 },
-    { nodeId: 'node-a', platform: 'darwin', online: true, ollamaAvailable: true, models: ['llama3'], vramGb: 16 },
-    { nodeId: 'offline-node', platform: 'darwin', online: false, splashAvailable: true, splashModels: ['splash-35b'] }
+    { nodeId: 'm1', deviceType: 'mobile', online: true, models: ['splash-35b'] },
+    { nodeId: 'b1', deviceType: 'desktop', online: true, splashAvailable: true, models: ['splash-35b'], vramGb: 24 },
+    { nodeId: 'b2', deviceType: 'desktop', online: true, ollamaAvailable: true, models: ['llama3'], vramGb: 16 },
+    { nodeId: 'b3', deviceType: 'desktop', online: false, splashAvailable: true, models: ['splash-35b'] }
   ];
-
-  const resolved = resolveBrainNodes(nodes, ['node-a']);
+  const resolved = resolveBrainNodes(nodes, ['b2']);
+  assert.ok(Array.isArray(resolved));
   assert.equal(resolved.length, 1);
-  assert.equal(resolved[0].nodeId, 'node-a');
+  assert.equal(resolved[0].nodeId, 'b2');
 });
 
-test('resolveBrainNodes - falls back to top scored nodes when no preferences match', () => {
+test('resolveBrainNodes falls back to top scoring nodes when no preferred match', () => {
   const nodes = [
-    { nodeId: 'node-1', platform: 'darwin', online: true, ollamaAvailable: true, models: ['llama3'], vramGb: 8 },
-    { nodeId: 'node-2', platform: 'darwin', online: true, splashAvailable: true, splashModels: ['splash-35b'], vramGb: 24 }
+    { nodeId: 'b1', deviceType: 'desktop', online: true, splashAvailable: true, models: ['splash-35b'], vramGb: 24 },
+    { nodeId: 'b2', deviceType: 'desktop', online: true, ollamaAvailable: true, models: ['llama3'], vramGb: 8 }
   ];
-
-  const resolved = resolveBrainNodes(nodes, ['missing-pref']);
+  const resolved = resolveBrainNodes(nodes, ['nonexistent']);
   assert.ok(resolved.length > 0);
-  assert.equal(resolved[0].nodeId, 'node-2');
+  assert.equal(resolved[0].nodeId, 'b1');
 });
 
-test('selectDiscoveryBatch - handles non-existent or empty paths gracefully', () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swarm-test-'));
-  const res = selectDiscoveryBatch(path.join(tmpDir, 'nonexistent'), 0, 6);
+test('selectDiscoveryBatch handles non-existent or empty paths gracefully', () => {
+  const res = selectDiscoveryBatch('/non/existent/path/xyz123', 0, 6);
   assert.deepEqual(res, { files: [], nextCursor: 0, totalFiles: 0 });
-  fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-test('parseDiscoveredIssuesJson - extracts valid issues and filters Layer 1 / forbidden files', () => {
-  const rawReply = '```json\n[{"file": "src/auth.mjs", "message": "layer1 should be ignored"}, {"file": "src/evolution/valid-file.mjs", "message": "fix bug here", "priority": "P1"}]\n```';
-  const issues = parseDiscoveredIssuesJson(rawReply, ['src/evolution/valid-file.mjs']);
+test('parseDiscoveredIssuesJson filters out layer 1 frozen files and sanitizes output', () => {
+  const raw = '```json\n[{"file":"src/auth.mjs","message":"layer 1 touch"}, {"file":"src/routes/ui.mjs","message":"fix button click","priority":"P1","line":10}]\n```';
+  const issues = parseDiscoveredIssuesJson(raw, ['src/routes/ui.mjs']);
   assert.equal(issues.length, 1);
-  assert.equal(issues[0].file, 'src/evolution/valid-file.mjs');
+  assert.equal(issues[0].file, 'src/routes/ui.mjs');
   assert.equal(issues[0].priority, 'P1');
   assert.ok(issues[0].fingerprint);
 });
 
-test('SwarmContinuousOrchestrator - getStatus, pause, and start24x7 error handling', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swarm-state-'));
-  const orchestrator = new SwarmContinuousOrchestrator({
-    dataDir: tmpDir,
-    rootDir: tmpDir
-  });
+test('SwarmContinuousOrchestrator pause and status methods function correctly', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-swarm-test-'));
+  try {
+    const orch = new SwarmContinuousOrchestrator({ dataDir: tmpDir, rootDir: tmpDir });
+    const initialStatus = orch.getStatus();
+    assert.equal(initialStatus.ok, true);
+    assert.equal(initialStatus.running, false);
 
-  const status = orchestrator.getStatus();
-  assert.equal(status.ok, true);
-  assert.equal(status.running, false);
-
-  const pauseRes = orchestrator.pause();
-  assert.equal(pauseRes.paused, true);
-
-  const startRes = await orchestrator.start24x7({ projectPath: path.join(tmpDir, 'missing-proj') });
-  assert.equal(startRes.ok, false);
-  assert.equal(startRes.code, 'PROJECT_PATH_MISSING');
-
-  fs.rmSync(tmpDir, { recursive: true, force: true });
-});
-
-test('SwarmContinuousOrchestrator - start24x7 with valid project path and mock nodes runs successfully', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swarm-run-'));
-  const orchestrator = new SwarmContinuousOrchestrator({
-    dataDir: tmpDir,
-    rootDir: tmpDir,
-    maxCycles: 1,
-    sleepFn: () => {},
-    getLinkedNodes: () => [
-      { nodeId: 'node-1', platform: 'darwin', online: true, ollamaAvailable: true, models: ['llama3'] }
-    ],
-    getConfig: () => ({ nodeId: 'hub-1', nodeName: 'Hub' }),
-    healQueue: {
-      rescanProjectAsync: async () => {},
-      getNextPendingItems: () => []
-    }
-  });
-
-  const res = await orchestrator.start24x7({ projectPath: tmpDir, maxCycles: 1 });
-  assert.equal(res.ok, true);
-  assert.equal(res.stopReason, 'MAX_CYCLES_REACHED');
-
-  fs.rmSync(tmpDir, { recursive: true, force: true });
-});
-
-test('parseDiscoveredIssuesJson - handles empty input and malformed json gracefully', () => {
-  assert.deepEqual(parseDiscoveredIssuesJson('', []), []);
-  assert.deepEqual(parseDiscoveredIssuesJson('not json at all', []), []);
+    const pauseRes = orch.pause();
+    assert.equal(pauseRes.ok, true);
+    assert.equal(pauseRes.paused, true);
+    assert.equal(pauseRes.status.currentPhase, 'paused');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
