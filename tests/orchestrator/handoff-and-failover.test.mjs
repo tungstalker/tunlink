@@ -103,3 +103,23 @@ test('buildInterAiHandoffBlock handles subtasks with missing properties', () => 
   assert.ok(result.includes('Node-A'));
   assert.ok(result.includes('Đây là bước khởi đầu'));
 });
+
+test('isCliOrShellFailoverEligible handles rate limit and quota exhaustion', () => {
+  assert.strictEqual(isCliOrShellFailoverEligible('claude', { output: 'rate limit reached' }), true);
+  assert.strictEqual(isCliOrShellFailoverEligible('claude', { output: 'quota exceeded' }), true);
+  assert.strictEqual(isCliOrShellFailoverEligible('claude', { output: '429 Too Many Requests' }), true);
+});
+
+test('prepareSubtaskExecutionInput handles shell engine correctly', () => {
+  const sub = { engine: 'shell', command: 'ls -la' };
+  const result = prepareSubtaskExecutionInput(sub, {});
+  assert.strictEqual(result.isShell, true);
+  assert.strictEqual(result.command, 'ls -la');
+});
+
+test('isThirdPartyAuthError handles various auth strings', () => {
+  assert.strictEqual(isThirdPartyAuthError('invalid api key'), true);
+  assert.strictEqual(isThirdPartyAuthError('token expired'), true);
+  assert.strictEqual(isThirdPartyAuthError('403 Forbidden'), true);
+  assert.strictEqual(isThirdPartyAuthError('Everything is fine'), false);
+});
