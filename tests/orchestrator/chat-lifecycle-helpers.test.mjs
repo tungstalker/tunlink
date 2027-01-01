@@ -5,6 +5,7 @@ import {
   dedupeAndPruneEmptyConversations,
   detectRelatedProjectForConversation,
   formatRelativeShortTime,
+  normalizeLifecycleError,
   executeChatLifecycleTurn
 } from '../../src/orchestrator/chat-lifecycle-helpers.mjs';
 
@@ -389,5 +390,115 @@ describe('executeChatLifecycleTurn', () => {
       () => executeChatLifecycleTurn(async () => 'ok', { signal: controller.signal }),
       { code: 'ERR_CHAT_ABORTED' }
     );
+  });
+
+  it('invokes onError when the task throws', async () => {
+    let captured = null;
+    const res = await executeChatLifecycleTurn(
+      async () => { throw new Error('boom'); },
+      { onError: (e) => { captured = e; } }
+    );
+    assert.equal(res.success, false);
+    assert.equal(res.error.message, 'boom');
+    assert.ok(captured instanceof Error);
+    assert.equal(captured.message, 'boom');
+  });
+
+  it('does not invoke onError on success', async () => {
+    let called = false;
+    const res = await executeChatLifecycleTurn(
+      async () => 'ok',
+      { onError: () => { called = true; } }
+    );
+    assert.equal(res.success, true);
+    assert.equal(called, false);
+  });
+
+  it('passes an AbortSignal and isAborted helper to the task', async () => {
+    let seen = null;
+    await executeChatLifecycleTurn(async (ctx) => { seen = ctx; return 'ok'; });
+    assert.ok(seen.signal instanceof AbortSignal);
+    assert.equal(seen.isAborted(), false);
+  });
+
+  it('invokes onAbort when the signal aborts mid-turn', async () => {
+    const controller = new AbortController();
+    let onAbortCalled = false;
+    const taskPromise = executeChatLifecycleTurn(
+      ({ signal }) => new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => reject(new Error('aborted')));
+        setTimeout(() => resolve('late'), 500);
+      }),
+      { signal: controller.signal, onAbort: () => { onAbortCalled = true; } }
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    controller.abort();
+    const res = await taskPromise;
+    assert.equal(res.success, false);
+    assert.equal(onAbortCalled, true);
+  });
+
+  it('invokes onError on timeout', async () => {
+    let captured = null;
+    const res = await executeChatLifecycleTurn(
+      () => new Promise((resolve) => setTimeout(resolve, 200)),
+      { timeoutMs: 100, onError: (e) => { captured = e; } }
+    );
+    assert.equal(res.success, false);
+    assert.equal(res.error.code, 'ERR_CHAT_TIMEOUT');
+    assert.ok(captured instanceof Error);
+  });
+});
+
+describe('normalizeLifecycleError', () => {
+  it('preserves an existing error code', () => {
+    const err = new Error('boom');
+    err.code = 'ERR_CUSTOM';
+    const res = normalizeLifecycleError(err);
+    assert.equal(res.code, 'ERR_CUSTOM');
+    assert.equal(res.message, 'boom');
+  });
+
+  it('assigns default lifecycle code for non-Error input', () => {
+    const res = normalizeLifecycleError('plain string');
+    assert.equal(res.code, 'ERR_CHAT_LIFECYCLE_FAILURE');
+    assert.equal(res.message, 'plain string');
+  });
+
+  it('assigns abort code when aborted flag is set', () => {
+    const res = normalizeLifecycleError(new Error('x'), { aborted: true });
+    assert.equal(res.code, 'ERR_CHAT_ABORTED');
+  });
+
+  it('marks timeout errors retryable', () => {
+    const err = new Error('timeout');
+    err.code = 'ERR_CHAT_TIMEOUT';
+    const res = normalizeLifecycleError(err);
+    assert.equal(res.retryable, true);
+  });
+
+  it('marks abort errors retryable', () => {
+    const err = new Error('aborted');
+    err.code = 'ERR_CHAT_ABORTED';
+    const res = normalizeLifecycleError(err);
+    assert.equal(res.retryable, true);
+  });
+
+  it('marks network-message errors retryable', () => {
+    const res = normalizeLifecycleError(new Error('network failure'));
+    assert.equal(res.retryable, true);
+  });
+
+  it('preserves an explicit retryable=false', () => {
+    const err = new Error('boom');
+    err.code = 'ERR_CUSTOM';
+    err.retryable = false;
+    const res = normalizeLifecycleError(err);
+    assert.equal(res.retryable, false);
+  });
+
+  it('returns a numeric timestamp', () => {
+    const res = normalizeLifecycleError(new Error('x'));
+    assert.equal(typeof res.timestamp, 'number');
   });
 });

@@ -79,6 +79,14 @@ function normalizeRecentProjects(list) {
 }
 
 export function normalizeProfileWorkspace(raw = {}, { profileId = 'default', dataDir = '', fallback = null } = {}) {
+  if (!profileId) {
+    return {
+      error: 'Invalid or missing profile ID',
+      workspaceRoot: null,
+      activeProjectSlug: null,
+      recentProjects: []
+    };
+  }
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const fb = fallback && typeof fallback === 'object' ? fallback : {};
   const rawRoot = src.workspaceRoot !== undefined
