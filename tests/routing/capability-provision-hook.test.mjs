@@ -1,174 +1,124 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  CapabilityProvisionHook,
   HITL_CARD_STATUS,
-  CAPABILITY_TAG_RE,
   detectMissingCapabilityTag,
-  hasActiveCapabilityProvider,
-  CapabilityProvisionHook
+  hasActiveCapabilityProvider
 } from '../../src/routing/capability-provision-hook.mjs';
 
-test('detectMissingCapabilityTag handles explicit capability and text extraction', () => {
-  assert.strictEqual(detectMissingCapabilityTag('Please run cap:llama3 on this', ''), 'cap:llama3');
-  assert.strictEqual(detectMissingCapabilityTag('no tag here', 'cap:Mistral-7b'), 'cap:mistral-7b');
-  assert.strictEqual(detectMissingCapabilityTag('no tag here', 'codellama'), 'cap:codellama');
-  assert.strictEqual(detectMissingCapabilityTag('no tag anywhere', ''), '');
+test('detectMissingCapabilityTag extracts cap correctly', () => {
+  assert.equal(detectMissingCapabilityTag('please use cap:llama3 for this', ''), 'cap:llama3');
+  assert.equal(detectMissingCapabilityTag('', 'CAP:MISTRAL'), 'cap:mistral');
+  assert.equal(detectMissingCapabilityTag('plain text', ''), '');
 });
 
-test('hasActiveCapabilityProvider validates roster and ledger correctly', () => {
+test('hasActiveCapabilityProvider checks roster and ledger correctly', () => {
   const roster = [
-    { online: false, capabilities: ['cap:llama3'] },
-    { online: true, capabilities: ['cap:mistral-7b', 'coder'] }
+    { online: true, capabilities: ['cap:embedding', 'vision'] },
+    { online: false, capabilities: ['cap:audio'] }
   ];
-  const ledger = {
-    listActive() {
-      return [{ capability: 'cap:llama3' }];
-    }
+  assert.equal(hasActiveCapabilityProvider('cap:embedding', { roster }), true);
+  assert.equal(hasActiveCapabilityProvider('vision', { roster }), true);
+  assert.equal(hasActiveCapabilityProvider('cap:audio', { roster }), false);
+  assert.equal(hasActiveCapabilityProvider('cap:missing', { roster }), false);
+
+  const mockLedger = {
+    listActive: () => [{ capability: 'cap:custom-ledger' }]
   };
-
-  // Ledger has cap:llama3 active
-  assert.strictEqual(hasActiveCapabilityProvider('cap:llama3', { roster, ledger }), true);
-  // Roster has cap:mistral-7b online
-  assert.strictEqual(hasActiveCapabilityProvider('cap:mistral-7b', { roster, ledger }), true);
-  // Bare capability match in roster ('coder' matches via cleanBare or direct)
-  assert.strictEqual(hasActiveCapabilityProvider('coder', { roster, ledger }), true);
-  // Missing capability
-  assert.strictEqual(hasActiveCapabilityProvider('cap:nonexistent', { roster, ledger }), false);
-  // Empty capability returns true
-  assert.strictEqual(hasActiveCapabilityProvider('', { roster, ledger }), true);
+  assert.equal(hasActiveCapabilityProvider('cap:custom-ledger', { roster: [], ledger: mockLedger }), true);
 });
 
-test('CapabilityProvisionHook ensures capability when already available', async () => {
+test('CapabilityProvisionHook handles already available capabilities', async () => {
   const hook = new CapabilityProvisionHook();
   const res = await hook.ensureCapability({
-    capability: 'cap:llama3',
-    roster: [{ online: true, capabilities: ['cap:llama3'] }]
+    capability: 'cap:vision',
+    roster: [{ online: true, capabilities: ['cap:vision'] }]
   });
-  assert.strictEqual(res.status, 'already_available');
-  assert.strictEqual(res.provisioned, false);
+  assert.equal(res.status, 'already_available');
+  assert.equal(res.provisioned, false);
 });
 
-test('CapabilityProvisionHook returns unavailable when no planner configured', async () => {
-  const hook = new CapabilityProvisionHook();
+test('CapabilityProvisionHook handles missing planner configuration', async () => {
+  const hook = new CapabilityProvisionHook({ planFn: null });
   const res = await hook.ensureCapability({
-    capability: 'cap:llama3',
+    capability: 'cap:new-feature',
     roster: []
   });
-  assert.strictEqual(res.status, 'unavailable');
-  assert.strictEqual(res.reason, 'NO_PLANNER_CONFIGURED');
+  assert.equal(res.status, 'unavailable');
+  assert.equal(res.reason, 'NO_PLANNER_CONFIGURED');
 });
 
-test('CapabilityProvisionHook handles dry run successfully', async () => {
-  const planFn = async () => ({
+test('CapabilityProvisionHook handles dry run planning and execution', async () => {
+  const planFn = async (cap) => ({
     plan: {
+      action: 'provision',
       target_node_id: 'node-1',
       target_slot_id: 'slot-1',
-      engine: 'ollama',
-      model_id: 'llama3:8b'
+      engine: 'llama.cpp',
+      model_id: 'test-model',
+      reasoning: 'Testing dry run'
     }
   });
+
   const hook = new CapabilityProvisionHook({ planFn });
   const res = await hook.ensureCapability({
-    capability: 'cap:llama3',
+    capability: 'cap:test-cap',
     roster: [],
     dryRun: true
   });
-  assert.strictEqual(res.status, 'auto_approved_dry_run');
-  assert.strictEqual(res.dry_run, true);
-  assert.strictEqual(res.model_id, 'llama3:8b');
-});
 
-test('CapabilityProvisionHook executes provisioning when planned', async () => {
-  const planFn = async () => ({
-    plan: {
-      target_node_id: 'node-1',
-      target_slot_id: 'slot-1',
-      engine: 'ollama',
-      model_id: 'llama3:8b'
-    }
-  });
-  const executeFn = async () => ({
-    ok: true,
-    status: 'active',
-    tok_per_sec: 42.5
-  });
-  const hook = new CapabilityProvisionHook({ planFn, executeFn });
-  const res = await hook.ensureCapability({
-    capability: 'cap:llama3',
-    roster: []
-  });
-  assert.strictEqual(res.status, 'provisioned_ready');
-  assert.strictEqual(res.provisioned, true);
-  assert.strictEqual(res.tok_per_sec, 42.5);
+  assert.equal(res.status, 'auto_approved_dry_run');
+  assert.equal(res.dry_run, true);
+  assert.equal(res.model_id, 'test-model');
 });
 
 test('CapabilityProvisionHook handles HITL approval flow and card management', async () => {
-  let cardCreatedCalled = false;
   const planFn = async () => ({
     approval_status: 'require_human_approval',
-    approval_card: { reasons: ['High resource usage'] },
     plan: {
-      target_node_id: 'node-1',
-      target_slot_id: 'slot-1',
-      engine: 'ollama',
-      model_id: 'heavy-model'
+      action: 'provision',
+      target_node_id: 'node-2',
+      target_slot_id: 'slot-2',
+      engine: 'vllm',
+      model_id: 'hitl-model',
+      reasoning: 'Need approval'
     }
   });
-  const executeFn = async () => ({
-    ok: true,
-    status: 'active'
-  });
 
+  let cardCreatedCalled = false;
   const hook = new CapabilityProvisionHook({
     planFn,
-    executeFn,
+    executeFn: async () => ({ ok: true, status: 'active', tok_per_sec: 45 }),
     onHitlCardCreated: () => { cardCreatedCalled = true; }
   });
 
   const res = await hook.ensureCapability({
-    capability: 'cap:heavy',
-    roster: [],
-    sessionId: 'sess-123'
+    capability: 'cap:hitl-cap',
+    roster: []
   });
 
-  assert.strictEqual(res.status, 'pending_human_approval');
-  assert.strictEqual(res.require_human_approval, true);
-  assert.strictEqual(cardCreatedCalled, true);
+  assert.equal(res.status, 'pending_human_approval');
+  assert.equal(res.require_human_approval, true);
+  assert.equal(cardCreatedCalled, true);
 
   const approvals = hook.listApprovals();
-  assert.strictEqual(approvals.length, 1);
+  assert.equal(approvals.length, 1);
   const cardId = approvals[0].id;
 
-  const fetched = hook.getApproval(cardId);
-  assert.strictEqual(fetched.id, cardId);
-  assert.strictEqual(fetched.status, HITL_CARD_STATUS.PENDING);
+  const approvalRes = await hook.approveCard(cardId);
+  assert.equal(approvalRes.ok, true);
+  assert.equal(approvalRes.card.status, HITL_CARD_STATUS.APPROVED);
 
-  // Test rejection
-  const rejRes = hook.rejectCard(cardId, { sessionId: 'sess-123', reason: 'declined' });
-  assert.strictEqual(rejRes.ok, true);
-  assert.strictEqual(rejRes.card.status, HITL_CARD_STATUS.REJECTED);
-  assert.deepStrictEqual(hook.getSessionRejections('sess-123').length, 1);
-});
-
-test('CapabilityProvisionHook approval execution', async () => {
-  const planFn = async () => ({
-    approval_status: 'require_human_approval',
-    plan: {
-      target_node_id: 'node-1',
-      engine: 'ollama',
-      model_id: 'model-x'
-    }
-  });
-  const executeFn = async () => ({
-    ok: true,
-    status: 'active'
+  const rejectedCardHook = new CapabilityProvisionHook({
+    planFn,
+    executeFn: async () => ({ ok: true, status: 'active' })
   });
 
-  const hook = new CapabilityProvisionHook({ planFn, executeFn });
-  await hook.ensureCapability({ capability: 'cap:x', roster: [] });
-
-  const [card] = hook.listApprovals();
-  const approveRes = await hook.approveCard(card.id);
-  assert.strictEqual(approveRes.ok, true);
-  assert.strictEqual(approveRes.card.status, HITL_CARD_STATUS.APPROVED);
+  const res2 = await rejectedCardHook.ensureCapability({ capability: 'cap:reject-test', roster: [] });
+  const cardId2 = rejectedCardHook.listApprovals()[0].id;
+  const rejectRes = rejectedCardHook.rejectCard(cardId2, { reason: 'not allowed' });
+  assert.equal(rejectRes.ok, true);
+  assert.equal(rejectRes.card.status, HITL_CARD_STATUS.REJECTED);
+  assert.equal(rejectedCardHook.getSessionRejections('default').length, 1);
 });

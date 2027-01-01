@@ -93,6 +93,14 @@
     } catch {}
   }
 
+  function computePendingHelpCount(data) {
+    const raw = Number(
+      data?.counts?.pending ??
+      (Array.isArray(data?.items) ? data.items.filter((i) => i?.status !== 'done').length : 0)
+    );
+    return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
+  }
+
   async function refreshHelpBadge() {
     const badge = document.getElementById('tl-gh-help-badge');
     if (!badge) return;
@@ -100,13 +108,14 @@
       const res = await fetch('/api/help/requests', { cache: 'no-store' });
       if (!res.ok) return;
       const data = await res.json().catch(() => null);
-      const pending = Number(
-        data?.counts?.pending ??
-        (Array.isArray(data?.items) ? data.items.filter((i) => i?.status !== 'done').length : 0)
-      );
+      const pending = computePendingHelpCount(data);
       badge.textContent = String(pending);
       badge.classList.toggle('hidden', pending <= 0);
     } catch {}
+  }
+
+  if (typeof window !== 'undefined') {
+    window.__TUNLINK_GH_COMPUTE_PENDING__ = computePendingHelpCount;
   }
 
   function mount() {

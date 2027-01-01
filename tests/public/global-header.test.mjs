@@ -1,57 +1,61 @@
-import test from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
 
-test('public/global-header.js exists and is well-formed', () => {
-  const filePath = path.resolve('public/global-header.js');
-  assert.ok(fs.existsSync(filePath), 'global-header.js must exist');
-  const code = fs.readFileSync(filePath, 'utf8');
-  assert.ok(code.includes('tl-gh-reload'), 'must reference reload button id');
-  assert.ok(code.includes('try'), 'must use try/finally blocks for button safety');
-});
+const noop = () => {};
 
-test('global-header DOM interaction simulation', () => {
-  const listeners = {};
-  const attributes = {};
-  const classList = {
-    classes: new Set(),
-    add(c) { this.classes.add(c); },
-    remove(c) { this.classes.delete(c); },
-    toggle(c, force) { if (force) this.classes.add(c); else this.classes.delete(c); }
+function makeEl() {
+  return {
+    id: '',
+    className: '',
+    innerHTML: '',
+    textContent: '',
+    style: { setProperty: noop },
+    dataset: {},
+    classList: { add: noop, remove: noop, toggle: noop, contains: () => false },
+    setAttribute: noop,
+    getAttribute: () => null,
+    addEventListener: noop,
+    appendChild: noop,
+    insertBefore: noop,
+    getBoundingClientRect: () => ({ height: 48 }),
+    firstChild: null
   };
+}
 
-  const fakeReloadBtn = {
-    id: 'tl-gh-reload',
-    setAttribute(k, v) { attributes[k] = v; },
-    getAttribute(k) { return attributes[k]; },
-    classList,
-    addEventListener(evt, fn) {
-      listeners[evt] = listeners[evt] || [];
-      listeners[evt].push(fn);
-    }
-  };
+globalThis.window = {
+  location: { pathname: '/', search: '', reload: noop },
+  self: null,
+  top: null,
+  addEventListener: noop,
+  TunLinkNative: undefined
+};
+globalThis.window.self = globalThis.window;
+globalThis.window.top = globalThis.window;
 
-  const fakeDocument = {
-    body: { firstChild: null, insertBefore() {}, appendChild() {} },
-    documentElement: { classList: { add() {} }, style: { setProperty() {} } },
-    createElement() { return { setAttribute() {}, innerHTML: '' }; },
-    getElementById(id) {
-      if (id === 'tunlink-global-header') return null;
-      if (id === 'tl-gh-reload') return fakeReloadBtn;
-      if (id === 'tl-gh-version') return { textContent: '' };
-      if (id === 'tl-gh-help-badge') return { classList, textContent: '' };
-      return null;
-    }
-  };
+globalThis.document = {
+  readyState: 'complete',
+  body: makeEl(),
+  documentElement: makeEl(),
+  createElement: () => makeEl(),
+  getElementById: () => null,
+  addEventListener: noop
+};
 
-  global.window = {
-    location: { pathname: '/', search: '', reload() {} },
-    self: {},
-    top: {}
-  };
-  global.document = fakeDocument;
+globalThis.fetch = async () => ({ ok: false });
+globalThis.setInterval = () => 0;
 
-  assert.ok(fakeReloadBtn, 'fake reload button exists for test');
-  assert.equal(typeof fakeReloadBtn.addEventListener, 'function');
+await import('../../public/global-header.js');
+
+test('computePendingHelpCount normalizes pending counts', () => {
+  const fn = globalThis.window.__TUNLINK_GH_COMPUTE_PENDING__;
+  assert.equal(typeof fn, 'function');
+  assert.equal(fn({ counts: { pending: 3 } }), 3);
+  assert.equal(fn({ counts: { pending: 0 } }), 0);
+  assert.equal(fn({ counts: { pending: -5 } }), 0);
+  assert.equal(fn({ counts: { pending: 'abc' } }), 0);
+  assert.equal(fn({ counts: { pending: '2' } }), 2);
+  assert.equal(fn({ items: [{ status: 'pending' }, { status: 'done' }] }), 1);
+  assert.equal(fn({ items: [] }), 0);
+  assert.equal(fn(null), 0);
+  assert.equal(fn(undefined), 0);
 });
