@@ -32,3 +32,33 @@ test('evaluateForceDelegateGuard handles explanatory questions without forcing d
   assert.equal(res.allow, true);
   assert.equal(res.forceDelegate, false);
 });
+
+import {
+  countExecutedSubtasks,
+  detectSimulatedCommandReport,
+  guardZeroSubtaskReply
+} from '../../src/routing/force-delegate-guard.mjs';
+
+test('countExecutedSubtasks counts correctly with valid executed subtasks and command outputs', () => {
+  const subtasks = [
+    { id: '1', status: 'pending' },
+    { id: '2', status: 'success', commandOutputs: ['output'] },
+    { id: '3', durationMs: 150 },
+    { id: '4', status: 'skipped' }
+  ];
+  assert.equal(countExecutedSubtasks(subtasks), 2);
+  assert.equal(countExecutedSubtasks(null), 0);
+});
+
+test('detectSimulatedCommandReport and guardZeroSubtaskReply block fabricated output', () => {
+  const fakeOutput = 'Filesystem Size Used Avail Use% Mounted on\n/dev/sda1 100G 50G 50G 50% /';
+  assert.equal(detectSimulatedCommandReport(fakeOutput), true);
+  assert.equal(detectSimulatedCommandReport('Normal conversational reply'), false);
+
+  const guarded = guardZeroSubtaskReply({ reply: fakeOutput, executedSubtasks: 0, hasLiveTelemetry: false });
+  assert.equal(guarded.blocked, true);
+  assert.equal(guarded.reason, 'SIMULATED_COMMAND_REPORT_BLOCKED');
+
+  const allowed = guardZeroSubtaskReply({ reply: fakeOutput, executedSubtasks: 1, hasLiveTelemetry: false });
+  assert.equal(allowed.blocked, false);
+});

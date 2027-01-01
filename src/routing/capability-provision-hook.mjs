@@ -208,35 +208,48 @@ export class CapabilityProvisionHook {
           return { ...shared, deduped: true };
         }
 
-        const execPromise = Promise.resolve(this.executeFn(plan, {
-          ledger: this.ledger,
-          rateLimiter: this.rateLimiter,
-          capabilityRouter: this.capabilityRouter,
-          capability: cap,
-          ...executeOptions
-        }));
-        if (modelKey) this.inFlightByModel.set(modelKey, execPromise);
-
-        let execRes;
         try {
-          execRes = await execPromise;
-        } finally {
-          if (modelKey) this.inFlightByModel.delete(modelKey);
-        }
-
-        if (execRes?.ok && execRes?.status === 'active') {
-          return {
-            status: 'provisioned_ready',
+          const execPromise = Promise.resolve(this.executeFn(plan, {
+            ledger: this.ledger,
+            rateLimiter: this.rateLimiter,
+            capabilityRouter: this.capabilityRouter,
             capability: cap,
-            provisioned: true,
-            target_node_id: plan.target_node_id,
-            target_slot_id: plan.target_slot_id,
-            engine: plan.engine,
-            model_id: plan.model_id,
-            tok_per_sec: execRes.tok_per_sec || 0,
-            plan,
-            execution: execRes
-          };
+            ...executeOptions
+          }));
+          if (modelKey) this.inFlightByModel.set(modelKey, execPromise);
+
+          let execRes;
+          try {
+            execRes = await execPromise;
+          } finally {
+            if (modelKey) this.inFlightByModel.delete(modelKey);
+          }
+
+          if (execRes?.ok && execRes?.status === 'active') {
+            return {
+              status: 'provisioned_ready',
+              capability: cap,
+              provisioned: true,
+              target_node_id: plan.target_node_id,
+              target_slot_id: plan.target_slot_id,
+              engine: plan.engine,
+              model_id: plan.model_id,
+              tok_per_sec: execRes.tok_per_sec || 0,
+              plan,
+              execution: execRes
+            };
+          }
+        } catch (err) {
+          if (err.message === 'peer_not_found') {
+            return {
+              status: 'fallback_cloud_api',
+              capability: cap,
+              fallback: true,
+              reason: 'peer_not_found',
+              plan: null
+            };
+          }
+          throw err;
         }
         return {
           status: 'fallback_cloud_api',

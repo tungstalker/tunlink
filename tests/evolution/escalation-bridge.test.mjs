@@ -231,3 +231,16 @@ test('escalation-bridge edge cases: empty inputs, strikes reset, and detail trun
   assert.strictEqual(res.merged, true);
   assert.ok(res.item.detail.length <= 4000);
 });
+
+test('escalation-bridge extra coverage for failure branch and edge inputs', () => {
+  const tracker = new EvolutionStrikeTracker({ maxStrikes: 2 });
+  const res = tracker.recordFailure(null, { reason: '', tier: 'invalid' });
+  assert.strictEqual(res.strikes, 1);
+  assert.strictEqual(res.taskKey, 'default');
+
+  const payload = buildEvolutionEscalationPayload({
+    taskKey: 'task-extra',
+    gateResult: { decision: 'FAILED', checks: { sizeGuard: { ok: false, reason: 'too large' } } }
+  });
+  assert.ok(payload.blockerError.includes('too large'));
+});
