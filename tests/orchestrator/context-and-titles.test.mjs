@@ -71,3 +71,10 @@ test('sanitizeGeneratedTitle cleans AI generated titles', () => {
   assert.strictEqual(sanitizeGeneratedTitle('❌ Error: failed'), '');
   assert.strictEqual(sanitizeGeneratedTitle('Title: Building a robust microservice architecture.'), 'Building a robust microservice architecture');
 });
+
+test('extractRosterNodeMaxContext handles HEALTH_MONITOR_FAIL and missing sensor states', () => {
+  assert.strictEqual(extractRosterNodeMaxContext({ healthMonitorFailed: true }), 0);
+  assert.strictEqual(extractRosterNodeMaxContext({ status: 'HEALTH_MONITOR_FAIL' }), 0);
+  assert.strictEqual(extractRosterNodeMaxContext({ online: true, hostSensor: {} }), 0);
+  assert.strictEqual(extractRosterNodeMaxContext({ online: true, hostSensor: { node_state: 'READY' }, max_ctx: 1024 }), 1024);
+});

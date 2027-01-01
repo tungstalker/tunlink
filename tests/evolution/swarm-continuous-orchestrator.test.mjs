@@ -101,3 +101,25 @@ test('SwarmContinuousOrchestrator initialization and pause work correctly', () =
   const pauseRes = orchestrator.pause();
   assert.equal(pauseRes.paused, true);
 });
+
+test('SwarmContinuousOrchestrator initialization and state', () => {
+  const orchestrator = new SwarmContinuousOrchestrator({ rootDir: '/tmp/test' });
+  const status = orchestrator.getStatus();
+  assert.strictEqual(status.running, false);
+  assert.strictEqual(status.paused, false);
+  assert.strictEqual(status.currentPhase, 'idle');
+});
+
+test('SwarmContinuousOrchestrator pause functionality', () => {
+  const orchestrator = new SwarmContinuousOrchestrator({ rootDir: '/tmp/test' });
+  const result = orchestrator.pause();
+  assert.strictEqual(result.paused, true);
+  assert.strictEqual(orchestrator.state.paused, true);
+  assert.strictEqual(orchestrator.state.stopReason, 'PAUSED_BY_USER');
+});
+
+test('SwarmContinuousOrchestrator handles empty input', () => {
+  const orchestrator = new SwarmContinuousOrchestrator({ rootDir: '' });
+  assert.ok(orchestrator);
+  assert.strictEqual(orchestrator.state.projectPath, '');
+});
