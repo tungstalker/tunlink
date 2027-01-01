@@ -70,3 +70,16 @@ test('extractRosterNodeMaxContext handles healthMonitorFailed and HEALTH_MONITOR
   assert.strictEqual(extractRosterNodeMaxContext(node1), 0);
   assert.strictEqual(extractRosterNodeMaxContext(node2), 0);
 });
+
+test('inferContextWindowForLead handles local-ai engine with configuredCtx and node loaded models', () => {
+  const config = { ollamaNumCtx: 16384 };
+  assert.strictEqual(inferContextWindowForLead({ leadAi: { engine: 'local-ai' }, config }), 16384);
+
+  const roster = [{ nodeId: 'node-1', loadedModels: [{ contextLength: 32768 }] }];
+  assert.strictEqual(inferContextWindowForLead({ leadAi: { engine: 'local-ai', nodeId: 'node-1' }, roster }), 32768);
+});
+
+test('buildCleanHeuristicTitle handles numeric and empty inputs robustly', () => {
+  assert.strictEqual(buildCleanHeuristicTitle(12345), '12345');
+  assert.strictEqual(buildCleanHeuristicTitle(''), '');
+});

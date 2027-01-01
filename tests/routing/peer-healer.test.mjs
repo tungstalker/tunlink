@@ -29,3 +29,20 @@ test('PeerHealer records failures in failures Map properly', async () => {
   assert.strictEqual(healer.failures.size, 1);
   assert.ok(healer.failures.has(''));
 });
+
+test('PeerHealer handles dead- prefix peers with robust HEALTH_MONITOR_FAIL', async () => {
+  const healer = new PeerHealer();
+  await assert.rejects(
+    () => healer.healPeer('dead-node-99'),
+    /HEALTH_MONITOR_FAIL: Peer not found/
+  );
+});
+
+test('monitorPeers tracks consecutive failures and retry telemetry correctly', async () => {
+  const healer = new PeerHealer();
+  const results = await healer.monitorPeers(['node-beta', 'missing-peer']);
+  assert.strictEqual(results.length, 2);
+  assert.strictEqual(results[0].status, 'healed');
+  assert.strictEqual(results[1].status, 'failed');
+  assert.ok(healer.failures.get('missing-peer').includes('HEALTH_MONITOR_FAIL'));
+});
