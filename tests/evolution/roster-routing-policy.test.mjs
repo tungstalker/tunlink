@@ -109,3 +109,10 @@ test('selectWorker handles missing worker in currentLoad gracefully', () => {
   const selected = selectWorker(roster, 'node', { w3: 5 });
   assert.equal(selected, 'w1');
 });
+
+test('summarizeRoster handles empty or malformed roster gracefully', () => {
+  const summary = summarizeRoster([{ id: '', skills: null, capacity: -1 }]);
+  assert.equal(summary.workerCount, 0);
+  assert.equal(summary.totalCapacity, 0);
+  assert.deepEqual(summary.uniqueSkills, []);
+});
