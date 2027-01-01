@@ -117,15 +117,20 @@ export function roundRobinM6Index(callIndex, nodeCount) {
  * @returns {{ node: object|null, strategy: 'local-first'|'fallback', nodeId: string|null, engine: string }}
  */
 export function resolveLocalFirstWorker(taskType, allNodes, callIndex = 0, options = {}) {
-  if (options.forceCloud || !isLocalFirstTask(taskType)) {
+  const safeOptions = options && typeof options === 'object' ? options : {};
+  if (safeOptions.forceCloud || !isLocalFirstTask(taskType)) {
     return { node: null, strategy: 'fallback', nodeId: null, engine: 'external-api' };
   }
-  const available = getAvailableMacMiniM6(allNodes);
+  const nodesArr = Array.isArray(allNodes) ? allNodes : [];
+  const available = getAvailableMacMiniM6(nodesArr);
   if (available.length === 0) {
     return { node: null, strategy: 'fallback', nodeId: null, engine: 'external-api' };
   }
   const idx = roundRobinM6Index(callIndex, available.length);
   const chosen = available[idx];
+  if (!chosen) {
+    return { node: null, strategy: 'fallback', nodeId: null, engine: 'external-api' };
+  }
   return {
     node: chosen,
     strategy: 'local-first',

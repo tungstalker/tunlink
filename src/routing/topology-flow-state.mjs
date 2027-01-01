@@ -218,6 +218,16 @@ export function normalizeTopologyEdge(
   };
 }
 
+export function normalizeTopologyFlowRecord(raw = {}) {
+  const r = raw && typeof raw === 'object' ? raw : {};
+  return {
+    status: String(r.status || 'unknown').trim().toLowerCase(),
+    latency_ms: Number.isFinite(Number(r.latency_ms)) ? Number(r.latency_ms) : 0,
+    error_rate: Number.isFinite(Number(r.error_rate)) ? Number(r.error_rate) : 0,
+    payload: r.payload && typeof r.payload === 'object' ? r.payload : {}
+  };
+}
+
 export function buildCanonicalTopologyPayload({
   nodes = [],
   flows = [],

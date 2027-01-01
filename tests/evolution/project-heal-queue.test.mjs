@@ -77,3 +77,53 @@ test('ProjectHealQueue item update and proposal resolution', async () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('ProjectHealQueue drain and empty queue handling', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'heal-queue-test-'));
+  try {
+    const projDir = fs.mkdtempSync(path.join(tmpDir, 'sample-proj-'));
+    const hq = new ProjectHealQueue({ dataDir: tmpDir });
+    const res = await hq.startContinuous({ projectPath: projDir, rescanFirst: false });
+    assert.equal(res.ok, true);
+    assert.equal(res.stopReason, 'QUEUE_EMPTY');
+    assert.equal(res.processed, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('ProjectHealQueue retry cap and skipped items', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'heal-queue-test-'));
+  try {
+    const projDir = fs.mkdtempSync(path.join(tmpDir, 'sample-proj-'));
+    const mockSelfHealer = {
+      runSelfHealForProject: async () => ({ ok: false, reason: 'VERIFY_FAILED' })
+    };
+    const hq = new ProjectHealQueue({ dataDir: tmpDir, selfHealer: mockSelfHealer });
+    const issues = [{ file: 'src/fail.mjs', priority: 'P0', message: 'Fail heal', fingerprint: 'fp-fail' }];
+    hq.enqueueIssues(projDir, issues, { maxRetries: 1 });
+    const res = await hq.startContinuous({ projectPath: projDir, rescanFirst: false, maxRetries: 1 });
+    assert.equal(res.ok, true);
+    assert.equal(res.skipped, 1);
+    const status = hq.getQueueStatus({ projectPath: projDir });
+    assert.equal(status.counts.skipped, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('ProjectHealQueue invalid project path handling', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'heal-queue-test-'));
+  try {
+    const hq = new ProjectHealQueue({ dataDir: tmpDir });
+    const res = hq.enqueueIssues('/non/existent/path/xyz', [{ file: 'a.mjs', message: 'test' }]);
+    assert.equal(res.ok, false);
+    assert.equal(res.error, 'PROJECT_PATH_MISSING');
+
+    const startRes = await hq.startContinuous({ projectPath: '/non/existent/path/xyz' });
+    assert.equal(startRes.ok, false);
+    assert.equal(startRes.code, 'PROJECT_PATH_MISSING');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
