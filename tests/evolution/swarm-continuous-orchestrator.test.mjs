@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SwarmContinuousOrchestrator, SWARM_24X7_STATE_FILENAME } from '../../src/evolution/swarm-continuous-orchestrator.mjs';
+import { SwarmContinuousOrchestrator, SWARM_24X7_STATE_FILENAME, resolveBrainNodes, parseDiscoveredIssuesJson } from '../../src/evolution/swarm-continuous-orchestrator.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -55,4 +55,27 @@ test('pause() stops the orchestrator and persists state', () => {
   assert.strictEqual(state.currentPhase, 'paused');
   const savedState = JSON.parse(fs.readFileSync(path.join(tempDir, SWARM_24X7_STATE_FILENAME), 'utf8'));
   assert.strictEqual(savedState.paused, true);
+});
+
+test('resolveBrainNodes filters and ranks nodes correctly', () => {
+  const nodes = [
+    { nodeId: 'node-android', platform: 'android', online: true, models: ['35b'] },
+    { nodeId: 'node-offline', online: false, models: ['35b'] },
+    { nodeId: 'node-splash', online: true, splashAvailable: true, models: ['splash-35b'] },
+    { nodeId: 'node-basic', online: true, models: ['small-7b'] }
+  ];
+  const resolved = resolveBrainNodes(nodes, ['node-basic']);
+  assert.ok(Array.isArray(resolved));
+  assert.strictEqual(resolved[0].nodeId, 'node-basic');
+});
+
+test('parseDiscoveredIssuesJson extracts valid issues and filters Layer 1', () => {
+  const raw = JSON.stringify([
+    { file: 'src/auth.mjs', message: 'Layer 1 bug', priority: 'P0' },
+    { file: 'src/routes/ok.mjs', message: 'Fix route handler', priority: 'P1', line: 10, symbol: 'handleOk' }
+  ]);
+  const parsed = parseDiscoveredIssuesJson(raw, ['src/routes/ok.mjs']);
+  assert.strictEqual(parsed.length, 1);
+  assert.strictEqual(parsed[0].file, 'src/routes/ok.mjs');
+  assert.strictEqual(parsed[0].priority, 'P1');
 });

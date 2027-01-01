@@ -289,7 +289,7 @@ export class ContextOptimizerRegistry {
         }
       } catch (err) {
         const errMessage = err?.message || String(err);
-        const isPeerNotFound = /peer_not_found/i.test(errMessage);
+        const isPeerNotFound = /peer_not_found|health_monitor_fail/i.test(errMessage) || err?.code === 'HEALTH_MONITOR_FAIL';
         avail = {
           available: isPeerNotFound,
           reason: (isPeerNotFound ? 'PEER_NOT_FOUND_FALLBACK: ' : 'HEALTH_MONITOR_FAIL: ') + errMessage

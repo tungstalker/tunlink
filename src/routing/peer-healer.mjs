@@ -33,8 +33,9 @@ export class PeerHealer {
         const res = await this.healPeer(peer);
         results.push(res);
       } catch (err) {
-        this.failures.set(peer, err.message);
-        results.push({ peerId: peer, status: 'failed', error: err.message });
+        const errMsg = err && typeof err.message === 'string' ? err.message : String(err);
+        this.failures.set(peer, errMsg);
+        results.push({ peerId: peer, status: 'failed', error: errMsg });
       }
     }
     return results;
