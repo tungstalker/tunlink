@@ -101,13 +101,16 @@ export function checkModelVramFit({
   const estimatedGb = estimateModelSizeGb(model);
   const rawVram = Number(vramGb) || 0;
   const rawRam = Number(ramGb) || 0;
-  const effectiveVramGb = rawVram > 0
+  const effectiveVramGb = Number.isFinite(rawVram) && rawVram > 0
     ? rawVram
-    : ((platform === 'darwin' || unifiedMemory) && rawRam > 0 ? Number((rawRam * 0.75).toFixed(2)) : 0);
-  const capRatio = Number(maxRatio) > 0 ? Number(maxRatio) : VRAM_FIT_MAX_RATIO;
+    : ((platform === 'darwin' || unifiedMemory) && Number.isFinite(rawRam) && rawRam > 0 ? Number((rawRam * 0.75).toFixed(2)) : 0);
+  if (!Number.isFinite(effectiveVramGb) || effectiveVramGb <= 0) {
+    return { fits: false, reason: 'INVALID_VRAM_VALUE' };
+  }
+  const capRatio = Number.isFinite(maxRatio) && maxRatio > 0 ? maxRatio : VRAM_FIT_MAX_RATIO;
   const limitGb = Number((effectiveVramGb * capRatio).toFixed(2));
-  const ratio = effectiveVramGb > 0 ? Number((estimatedGb / effectiveVramGb).toFixed(3)) : 0;
-  const fits = !(effectiveVramGb > 0 && estimatedGb > limitGb);
+  const ratio = Number.isFinite(estimatedGb) && estimatedGb > 0 ? Number((estimatedGb / effectiveVramGb).toFixed(3)) : 0;
+  const fits = !(Number.isFinite(estimatedGb) && estimatedGb > limitGb);
   return {
     fits,
     modelName,
