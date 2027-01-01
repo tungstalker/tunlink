@@ -33,3 +33,13 @@ test('orchestrator brain selection handles unknown capabilities and by_task fall
   assert.equal(res.node_id, 'node-1');
   assert.ok(res.score > 0);
 });
+
+test('orchestrator brain selection handles empty candidates and invalid manual pins gracefully', () => {
+  const res = selectOrchestratorBrain({
+    config: { mode: 'manual', manual_node_id: 'non-existent', manual_model_id: '', manual_engine: '' },
+    nodes: [],
+    taskType: 'general'
+  });
+  assert.equal(res.node_id, null);
+  assert.ok(res.warning.length > 0);
+});

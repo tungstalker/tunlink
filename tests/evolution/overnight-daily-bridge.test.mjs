@@ -131,3 +131,43 @@ test('overnight-daily-bridge: OvernightDailyController controller workflow and p
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
+
+test('overnight-daily-bridge: handles midnight crossing and overnight window edge cases', () => {
+  const sched = { days_of_week: [0, 1, 2, 3, 4, 5, 6], start_time: '23:00', end_time: '04:00' };
+  // 23:30 should be inside (past start before midnight)
+  const lateNight = new Date(2026, 3, 6, 23, 30, 0);
+  assert.equal(isWithinOvernightSchedule(sched, lateNight), true);
+
+  // 02:30 next day should be inside (after midnight before end)
+  const earlyMorning = new Date(2026, 3, 7, 2, 30, 0);
+  assert.equal(isWithinOvernightSchedule(sched, earlyMorning), true);
+
+  // 12:00 noon should be outside
+  const noon = new Date(2026, 3, 7, 12, 0, 0);
+  assert.equal(isWithinOvernightSchedule(sched, noon), false);
+});
+
+test('overnight-daily-bridge: handles missing schedule file and malformed JSON recovery gracefully', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-ovr-malformed-'));
+  const filePath = path.join(tmpDir, 'non-existent-or-malformed.json');
+  
+  // Write malformed JSON
+  fs.writeFileSync(filePath, '{ malformed json content...', 'utf8');
+
+  const ctrl = new OvernightDailyController({ filePath });
+  const state = ctrl.getState();
+  assert.ok(state.config);
+  assert.equal(state.reports.length, 0);
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('overnight-daily-bridge: handles invalid time formats in normalization', () => {
+  const norm = normalizeOvernightDailyConfig({
+    schedule: { start_time: 'abc', end_time: '99:99' },
+    report_time: 'invalid'
+  });
+  assert.equal(norm.schedule.start_time, '01:00');
+  assert.equal(norm.schedule.end_time, '05:30');
+  assert.equal(norm.report_time, '07:30');
+});

@@ -245,3 +245,21 @@ test('defaultContextOptimizerRegistry is a ContextOptimizerRegistry instance', (
 test('clearRemGraphAvailabilityCache does not throw', () => {
   assert.doesNotThrow(() => clearRemGraphAvailabilityCache());
 });
+
+// ── Robust fallback edge cases & resilience ──────────────────────────
+
+test('ContextOptimizerRegistry robustly handles invalid/null config objects in resolveEffective', () => {
+  const reg = new ContextOptimizerRegistry([], { probeRemGraphFn: () => ({ available: false }) });
+  const result = reg.resolveEffective(null, { logger: { warn: () => {} } });
+  assert.equal(result.active, false);
+  assert.equal(result.provider, 'none');
+  assert.equal(result.fallbackReason, 'REMGRAPH_NOT_INSTALLED');
+});
+
+test('ContextOptimizerRegistry handles custom providers with fallback robustness', () => {
+  const reg = new ContextOptimizerRegistry([], { probeRemGraphFn: () => ({ available: false }) });
+  reg.register({ id: 'fallback-test', label: 'Fallback Test', modes: ['token_saver'] });
+  const result = reg.resolveEffective({ enabled: true, provider: 'fallback-test', mode: 'token_saver' });
+  assert.equal(result.active, true);
+  assert.equal(result.provider, 'fallback-test');
+});

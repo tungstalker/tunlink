@@ -288,19 +288,20 @@ export class ContextOptimizerRegistry {
       }
       if (!avail?.available) {
         const isCustomLogger = logger && logger !== console;
+        const fallbackProvider = this.has('none') ? 'none' : norm.provider;
         if (isCustomLogger || !this._warnedFallback) {
           if (!isCustomLogger) this._warnedFallback = true;
-          logger?.warn?.('[ContextOptimizer] provider="rem-graph" duoc bat nhung khong tim thay binary/MCP RemGraph hop le tren may — tu dong fallback ve provider="none".');
+          logger?.warn?.('[ContextOptimizer] provider="rem-graph" duoc bat nhung khong tim thay binary/MCP RemGraph hop le tren may — tu dong fallback ve provider="' + fallbackProvider + '".');
         }
         return {
           active: false,
           enabled: false,
-          provider: 'none',
+          provider: fallbackProvider,
           requestedProvider: norm.provider,
-          fallbackReason: 'REMGRAPH_NOT_INSTALLED',
-          warning: 'RemGraph chua duoc cai dat tren may (thieu binary/MCP hop le) — da fallback an toan ve provider="none".',
+          fallbackReason: avail?.reason || 'REMGRAPH_NOT_INSTALLED',
+          warning: 'RemGraph chua duoc cai dat tren may (thieu binary/MCP hop le) — da fallback an toan ve provider="' + fallbackProvider + '".',
           mode: norm.mode,
-          adapter: this.get('none'),
+          adapter: this.get(fallbackProvider) || this.get('none'),
           label: 'Tat (RemGraph chua cai)'
         };
       }
