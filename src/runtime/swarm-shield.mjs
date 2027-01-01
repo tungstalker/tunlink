@@ -300,6 +300,22 @@ export function parseListeningServices(stdout = '', { platform = 'linux' } = {})
   return services;
 }
 
+export function handleHealthMonitorIncident(incident = {}) {
+  const type = String(incident?.type || '').trim();
+  const peerId = String(incident?.peerId || '').trim();
+  if (type === 'HEALTH_MONITOR_FAIL' && incident?.reason === 'peer_not_found') {
+    recordShieldEvent({
+      type: 'health_monitor',
+      code: 'PEER_NOT_FOUND_GRACEFUL',
+      action: 'mitigated',
+      target: peerId || 'unknown',
+      reason: 'Gracefully handled peer_not_found during health monitor check'
+    });
+    return { handled: true, status: 'ignored_missing_peer', peerId };
+  }
+  return { handled: false, status: 'unhandled', peerId };
+}
+
 export function auditListeningBinds(services = [], { maxWarnings = 20, audit = true } = {}) {
   const seen = new Set();
   const warnings = [];

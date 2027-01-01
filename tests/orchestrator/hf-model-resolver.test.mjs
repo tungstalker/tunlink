@@ -115,3 +115,28 @@ test('searchHuggingFaceGgufModels handles empty query gracefully', async () => {
   assert.equal(res.ok, false);
   assert.equal(Array.isArray(res.suggestions), true);
 });
+
+test('searchHuggingFaceGgufModels - successful search with valid mock api responses', async () => {
+  const mockFetch = async (url) => {
+    if (url.includes('/api/models?')) {
+      return {
+        ok: true,
+        json: async () => [{ id: 'owner/model-gguf' }]
+      };
+    }
+    if (url.includes('/tree/main')) {
+      return {
+        ok: true,
+        json: async () => [{ path: 'model-Q4_K_M.gguf', size: 1024 }]
+      };
+    }
+    if (url.includes('/manifests/Q4_K_M')) {
+      return { ok: true };
+    }
+    return { ok: false };
+  };
+  const res = await searchHuggingFaceGgufModels('model', { preferredQuant: 'Q4_K_M', fetchImpl: mockFetch });
+  assert.equal(res.ok, true);
+  assert.equal(res.repoId, 'owner/model-gguf');
+  assert.equal(res.tag, 'Q4_K_M');
+});
