@@ -190,3 +190,44 @@ test('findMatchingPendingEscalation matches by semantic proposal duplication if 
   assert.ok(found);
   assert.strictEqual(found.id, 'hr-semantic');
 });
+
+test('escalation-bridge edge cases: empty inputs, strikes reset, and detail truncation', () => {
+  const tracker = new EvolutionStrikeTracker({ maxStrikes: 1 });
+  assert.strictEqual(tracker.getStrikes(''), 0);
+  tracker.recordFailure('', { reason: '' });
+  assert.strictEqual(tracker.getStrikes(''), 0);
+
+  const payload = buildEvolutionEscalationPayload({
+    taskKey: 'task-edge',
+    title: 'A'.repeat(300),
+    taskGoal: '',
+    changedFiles: ['src/a.mjs', null, ''],
+    gateResult: { decision: 'FAILED', summary: 'X'.repeat(5000), checks: { policy: { allowed: false, decision: 'BLOCKED', blockedFiles: ['src/a.mjs'] } } },
+    attemptedSteps: Array.from({ length: 20 }, (_, i) => `Step ${i}`)
+  });
+  assert.ok(payload.title.length <= 180);
+  assert.ok(payload.detail.length <= 4000);
+
+  const items = [];
+  const mockHR = {
+    items,
+    list: () => items,
+    create: (p) => { const item = { id: 'hr-edge', status: 'pending', ...p }; items.push(item); return item; },
+    get: (id) => items.find(x => x.id === id)
+  };
+  // Force long detail to test truncation in upsert
+  const longPayload = {
+    title: 'Long Detail Escalation',
+    taskGoal: 'Test detail truncation',
+    dedupeKey: 'evolution-escalation:long-detail',
+    detail: 'A'.repeat(5000),
+    severity: 'high'
+  };
+  upsertEvolutionEscalation(mockHR, longPayload);
+  const res = upsertEvolutionEscalation(mockHR, {
+    ...longPayload,
+    detail: 'B'.repeat(1000)
+  });
+  assert.strictEqual(res.merged, true);
+  assert.ok(res.item.detail.length <= 4000);
+});

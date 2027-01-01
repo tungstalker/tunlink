@@ -81,3 +81,15 @@ test('auditProject and auditProjectAsync run successfully on an empty or minimal
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('auditProjectAsync handles changedFiles and syntax errors correctly', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-audit-async-'));
+  try {
+    fs.writeFileSync(path.join(tmpDir, 'broken.js'), 'const x = ;\n');
+    const res = await auditProjectAsync(tmpDir, { runTests: false, changedFiles: ['broken.js'] });
+    assert.equal(res.ok, false);
+    assert.ok(res.issues.some((i) => i.category === 'js_syntax' && i.file === 'broken.js'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -68,6 +68,9 @@ export async function probeBridgeEnvironment() {
 }
 
 export async function runBridgeAdapter(job) {
+  if (!job || typeof job !== 'object') {
+    return { ok: false, error: 'Invalid job object', code: 'ERR_INVALID_JOB' };
+  }
   const app = String(job?.app || '').toLowerCase();
   const action = String(job?.action || '').toLowerCase();
   const args = job?.args && typeof job.args === 'object' ? job.args : {};
