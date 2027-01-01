@@ -412,3 +412,47 @@ test('autoReleaseMergedProject handles proposal with missing changedFiles', asyn
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('autoReleaseMergedProject pushes to the provided baseBranch and records commit message', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-auto-rel-'));
+  try {
+    fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ version: '1.0.0' }));
+    const scriptsDir = path.join(tmpDir, 'scripts');
+    fs.mkdirSync(scriptsDir);
+    fs.writeFileSync(path.join(scriptsDir, 'bump-version.mjs'), 'console.log("bump");');
+
+    const calls = [];
+    const mockExec = (cwd, cmd, args) => {
+      calls.push([cmd, [...args]]);
+      if (cmd === 'git' && args[0] === 'rev-parse') return 'abc1234';
+      if (cmd === 'node' && args[0] === 'scripts/bump-version.mjs') {
+        fs.writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({ version: '1.0.1' }));
+        return '';
+      }
+      if (cmd === 'git' && args[0] === 'status') return 'package.json';
+      return '';
+    };
+
+    const mockVerify = async () => ({ ok: true, checks: [] });
+
+    const res = await autoReleaseMergedProject({
+      projectPath: tmpDir,
+      baseBranch: 'develop',
+      pushRemote: 'origin',
+      proposal: { summary: 'fix login' },
+      execFn: mockExec,
+      runVerifyFn: mockVerify
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.pushed, true);
+    const pushCall = calls.find(([cmd, args]) => cmd === 'git' && args[0] === 'push');
+    assert.ok(pushCall);
+    assert.deepEqual(pushCall[1], ['push', 'origin', 'develop']);
+    const commitCall = calls.find(([cmd, args]) => cmd === 'git' && args[0] === 'commit');
+    assert.ok(commitCall);
+    assert.equal(commitCall[1][2], 'v1.0.1: auto-heal fix login');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

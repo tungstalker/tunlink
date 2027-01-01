@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyFileTier, evaluateChangedFilesPolicy, normalizeRepoPath } from '../../src/evolution/tier-policy.mjs';
+import { classifyFileTier, evaluateChangedFilesPolicy, normalizeRepoPath, isDomainModulePath } from '../../src/evolution/tier-policy.mjs';
 
 test('normalizeRepoPath handles edge cases', () => {
   assert.strictEqual(normalizeRepoPath(), '');
@@ -78,4 +78,12 @@ test('evaluateChangedFilesPolicy handles Layer 2 only changes', () => {
   assert.strictEqual(result.allowed, true);
   assert.strictEqual(result.tier, 2);
   assert.strictEqual(result.decision, 'REQUIRE_APPROVAL');
+});
+
+test('isDomainModulePath correctly identifies modular domain paths', () => {
+  assert.strictEqual(isDomainModulePath('src/routing/index.mjs'), true);
+  assert.strictEqual(isDomainModulePath('src/evolution/tier-policy.mjs'), true);
+  assert.strictEqual(isDomainModulePath('src/auth.mjs'), false);
+  assert.strictEqual(isDomainModulePath('src/data.json'), false);
+  assert.strictEqual(isDomainModulePath(''), false);
 });

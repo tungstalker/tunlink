@@ -103,3 +103,39 @@ test('monitorPeers handles null or empty input gracefully', async () => {
   const emptyResult = await healer.monitorPeers([]);
   assert.deepStrictEqual(emptyResult, []);
 });
+
+test('PeerHealer discoverPeer handles valid peer discovery', async () => {
+  const healer = new PeerHealer();
+  const result = await healer.discoverPeer('node-alpha-1');
+  assert.strictEqual(result.peerId, 'node-alpha-1');
+  assert.strictEqual(result.discovered, true);
+  assert.strictEqual(result.reason, 'ok');
+});
+
+test('PeerHealer discoverPeer gracefully handles peer_not_found', async () => {
+  const healer = new PeerHealer();
+  const result = await healer.discoverPeer('peer-not-found');
+  assert.strictEqual(result.peerId, 'peer-not-found');
+  assert.strictEqual(result.discovered, false);
+  assert.strictEqual(result.reason, 'peer_not_found_in_registry');
+});
+
+test('PeerHealer discoverPeer rejects malformed peer IDs', async () => {
+  const healer = new PeerHealer();
+  await assert.rejects(
+    () => healer.discoverPeer(''),
+    /HEALTH_MONITOR_FAIL: Invalid or malformed peer ID for discovery/
+  );
+  await assert.rejects(
+    () => healer.discoverPeer(null),
+    /HEALTH_MONITOR_FAIL: Invalid or malformed peer ID for discovery/
+  );
+});
+
+test('PeerHealer discoverPeer handles dead peers gracefully', async () => {
+  const healer = new PeerHealer();
+  const result = await healer.discoverPeer('dead-beta-2');
+  assert.strictEqual(result.peerId, 'dead-beta-2');
+  assert.strictEqual(result.discovered, false);
+  assert.strictEqual(result.reason, 'peer_not_found_in_registry');
+});
