@@ -115,13 +115,30 @@
     };
   }
 
+  function formatSafeNumber(val, decimals, fallback) {
+    var n = Number(val);
+    if (!Number.isFinite(n)) return fallback != null ? String(fallback) : '0';
+    return n.toFixed(decimals != null ? decimals : 1);
+  }
+
+  function normalizeNodeState(state) {
+    var s = String(state || '').toLowerCase().trim();
+    if (s === 'ok' || s === 'healthy' || s === 'online') return 'ok';
+    if (s === 'degraded' || s === 'warning' || s === 'slow') return 'degraded';
+    if (s === 'blocked' || s === 'error' || s === 'offline' || s === 'down') return 'blocked';
+    return 'unknown';
+  }
+
   function buildNearestEdgeOrthogonalPath(fromPort, toPort, opts) {
     opts = opts || {};
     var radius = opts.radius != null ? Number(opts.radius) : 8;
     var laneOffset = Number(opts.laneOffset) || 0;
-    var fx = fromPort.x, fy = fromPort.y;
-    var tx = toPort.x, ty = toPort.y;
-    var fSide = fromPort.side, tSide = toPort.side;
+    var fx = Number(fromPort && fromPort.x) || 0;
+    var fy = Number(fromPort && fromPort.y) || 0;
+    var tx = Number(toPort && toPort.x) || 0;
+    var ty = Number(toPort && toPort.y) || 0;
+    var fSide = fromPort && fromPort.side ? String(fromPort.side) : 'top';
+    var tSide = toPort && toPort.side ? String(toPort.side) : 'bottom';
     var pts = [];
 
     if ((fSide === 'right' && tSide === 'left') || (fSide === 'left' && tSide === 'right')) {
@@ -151,19 +168,22 @@
       segments.push({ x1: pts[s - 1].x, y1: pts[s - 1].y, x2: pts[s].x, y2: pts[s].y });
     }
 
-    var d = 'M ' + pts[0].x.toFixed(1) + ' ' + pts[0].y.toFixed(1);
+    var d = 'M ' + formatSafeNumber(pts[0].x, 1) + ' ' + formatSafeNumber(pts[0].y, 1);
     for (var i = 1; i < pts.length - 1; i++) {
       var prev = pts[i - 1], cur = pts[i], next = pts[i + 1];
       var dx1 = cur.x - prev.x, dy1 = cur.y - prev.y;
       var dx2 = next.x - cur.x, dy2 = next.y - cur.y;
       var l1 = Math.hypot(dx1, dy1), l2 = Math.hypot(dx2, dy2);
-      var r = Math.min(radius, l1 * 0.45, l2 * 0.45);
-      if (r < 1) d += ' L ' + cur.x.toFixed(1) + ' ' + cur.y.toFixed(1);
-      else d += ' L ' + (cur.x - (dx1 / l1) * r).toFixed(1) + ' ' + (cur.y - (dy1 / l1) * r).toFixed(1) +
-        ' Q ' + cur.x.toFixed(1) + ' ' + cur.y.toFixed(1) + ' ' + (cur.x + (dx2 / l2) * r).toFixed(1) + ' ' + (cur.y + (dy2 / l2) * r).toFixed(1);
+      var r = Math.min(radius, Number.isFinite(l1) ? l1 * 0.45 : 0, Number.isFinite(l2) ? l2 * 0.45 : 0);
+      if (r < 1 || !Number.isFinite(l1) || l1 === 0 || !Number.isFinite(l2) || l2 === 0) {
+        d += ' L ' + formatSafeNumber(cur.x, 1) + ' ' + formatSafeNumber(cur.y, 1);
+      } else {
+        d += ' L ' + formatSafeNumber(cur.x - (dx1 / l1) * r, 1) + ' ' + formatSafeNumber(cur.y - (dy1 / l1) * r, 1) +
+          ' Q ' + formatSafeNumber(cur.x, 1) + ' ' + formatSafeNumber(cur.y, 1) + ' ' + formatSafeNumber(cur.x + (dx2 / l2) * r, 1) + ' ' + formatSafeNumber(cur.y + (dy2 / l2) * r, 1);
+      }
     }
     var last = pts[pts.length - 1];
-    d += ' L ' + last.x.toFixed(1) + ' ' + last.y.toFixed(1);
+    d += ' L ' + formatSafeNumber(last.x, 1) + ' ' + formatSafeNumber(last.y, 1);
 
     return { d: d, segments: segments, points: pts, midX: (fx + tx) / 2, midY: (fy + ty) / 2 };
   }
@@ -175,7 +195,9 @@
     chooseNearestEdgeSide: chooseNearestEdgeSide,
     distributeSidePorts: distributeSidePorts,
     computeNonCrossingPortMap: computeNonCrossingPortMap,
-    buildNearestEdgeOrthogonalPath: buildNearestEdgeOrthogonalPath
+    buildNearestEdgeOrthogonalPath: buildNearestEdgeOrthogonalPath,
+    formatSafeNumber: formatSafeNumber,
+    normalizeNodeState: normalizeNodeState
   };
   if (typeof window !== 'undefined') window.TunLinkTopoPorts = api;
   if (typeof globalThis !== 'undefined') globalThis.TunLinkTopoPorts = api;

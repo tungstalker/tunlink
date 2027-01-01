@@ -201,8 +201,10 @@ export class ExternalApiAntiBanPacer {
     const entry = this._getEntry(keyId);
     entry.strikes += 1;
     this._totalRateLimited += 1;
-    const expMs = Math.min(this._maxCooldownMs, this._baseCooldownMs * Math.pow(2, entry.strikes - 1));
-    const backoffMs = Math.max(Number(retryAfterMs) || 0, expMs);
+    const expMs = Math.min(this._maxCooldownMs, this._baseCooldownMs * Math.pow(2, Math.min(10, entry.strikes - 1)));
+    const parsedRetry = Number(retryAfterMs);
+    const safeRetry = Number.isFinite(parsedRetry) && parsedRetry > 0 ? Math.min(parsedRetry, this._maxCooldownMs) : 0;
+    const backoffMs = Math.max(safeRetry, expMs);
     entry.cooldownUntil = t + backoffMs;
     return { cooldownUntil: entry.cooldownUntil, strikes: entry.strikes, backoffMs };
   }

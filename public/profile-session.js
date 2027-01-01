@@ -379,6 +379,19 @@
   }
   scheduleTeardownCleanup();
 
+  document.addEventListener('DOMContentLoaded', function () {
+    try {
+      var btn = document.getElementById('tunlink-profile-switch-btn') || document.querySelector('.tunlink-profile-switch');
+      if (btn && !btn._tunlinkListenerBound) {
+        btn._tunlinkListenerBound = true;
+        btn.addEventListener('click', function () {
+          var active = api.getActiveProfile(DEFAULT_SWARM);
+          api.switchProfile(active).catch(function () {});
+        });
+      }
+    } catch (_) {}
+  });
+
   window.addEventListener('storage', function (ev) {
     if (!ev || !ev.key) return;
     if (ev.key === LS_SESSION_PREFIX || ev.key.indexOf(LS_SESSION_PREFIX + '::') === 0) {

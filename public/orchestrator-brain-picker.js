@@ -161,9 +161,16 @@
     const manualWrap = el('div', '');
     const select = el('select', 'tl-brain-select');
     for (const c of candidates) {
-      const opt = el('option', '', `${c.display_name} — ${c.model} (${c.engine})`);
-      opt.value = `${c.node_id}|||${c.engine}|||${c.model}`;
-      if (data.config?.manual_node_id === c.node_id && (!data.config?.manual_model_id || data.config.manual_model_id === c.model)) {
+      const disabled = c.disabled === true || c.locked === true || c.status === 'offline';
+      const optLabel = `${c.display_name || c.node_id || 'Node'} — ${c.model || 'model'} (${c.engine || 'engine'})${disabled ? ' [Locked/Offline]' : ''}`;
+      const opt = el('option', '', optLabel);
+      opt.value = `${c.node_id || ''}|||${c.engine || ''}|||${c.model || ''}`;
+      if (disabled) {
+        opt.disabled = true;
+      }
+      const isMatch = (data.config?.manual_node_id && data.config.manual_node_id === c.node_id) &&
+        (!data.config?.manual_model_id || data.config.manual_model_id === c.model);
+      if (isMatch) {
         opt.selected = true;
       }
       select.appendChild(opt);

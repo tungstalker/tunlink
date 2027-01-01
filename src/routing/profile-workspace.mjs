@@ -31,7 +31,7 @@ export function slugifyProjectName(raw = '') {
 
 export function defaultWorkspaceRootForProfile(profileId = 'default', dataDir = '') {
   if (typeof profileId !== 'string' && typeof profileId !== 'number') {
-    throw new TypeError('profileId must be a string or number');
+    return path.resolve(dataDir ? String(dataDir) : path.resolve(process.cwd(), 'data'), 'profiles', 'default', 'projects');
   }
   const rawIdStr = String(profileId || '').trim();
   if (rawIdStr.includes('..') || rawIdStr.includes('/') || rawIdStr.includes('\\')) {

@@ -51,19 +51,29 @@ export function normalizeFailoverReason(raw) {
  * @returns {{ label: string, detail: string, canAct: boolean, inProgress: boolean, activeBrainId: string, failoverReason: string }}
  */
 export function buildOrchestratorStatusView(state = {}) {
-  const handoff = normalizeHandoffState(state.handoffState);
-  const failover = normalizeFailoverReason(state.failoverReason);
-  const activeBrainId = String(state.activeBrainId ?? '').trim() || 'default';
-  const ready = Boolean(state.ready);
-  const canAct = !handoff.inProgress && ready && !failover.active;
-  const detail = String(state.detail ?? '').trim() || buildDefaultDetail(handoff, failover, activeBrainId);
+  const safeState = state && typeof state === 'object' ? state : {};
+  const handoff = normalizeHandoffState(safeState.handoffState);
+  const failover = normalizeFailoverReason(safeState.failoverReason);
+  const activeBrainId = String(safeState.activeBrainId ?? '').trim() || 'default';
+  const ready = Boolean(safeState.ready);
+  const hasMetrics = safeState.metrics && typeof safeState.metrics === 'object';
+  const hasPeerHealer = safeState.peerHealer && typeof safeState.peerHealer === 'object';
+  const hasHelpRequests = Array.isArray(safeState.helpRequests);
+  const isUnavailable = !safeState.handoffState && !safeState.failoverReason && !safeState.activeBrainId && !safeState.ready && !hasMetrics;
+  const label = isUnavailable ? 'unavailable' : handoff.label;
+  const canAct = !handoff.inProgress && ready && !failover.active && !isUnavailable;
+  const detail = String(safeState.detail ?? '').trim() || (isUnavailable ? 'Orchestrator status unavailable' : buildDefaultDetail(handoff, failover, activeBrainId));
   return {
-    label: handoff.label,
+    label,
     detail,
     canAct,
     inProgress: handoff.inProgress,
     activeBrainId,
-    failoverReason: failover.label
+    failoverReason: failover.label,
+    isUnavailable,
+    hasMetrics,
+    hasPeerHealer,
+    hasHelpRequests
   };
 }
 
