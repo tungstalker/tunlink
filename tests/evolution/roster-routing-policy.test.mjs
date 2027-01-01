@@ -116,3 +116,18 @@ test('summarizeRoster handles empty or malformed roster gracefully', () => {
   assert.equal(summary.totalCapacity, 0);
   assert.deepEqual(summary.uniqueSkills, []);
 });
+
+test('selectWorker handles empty, whitespace, and non-string requiredSkill gracefully', () => {
+  const roster = [{ id: 'w1', skills: ['node'], capacity: 10 }];
+  assert.equal(selectWorker(roster, ''), null);
+  assert.equal(selectWorker(roster, '   '), null);
+  assert.equal(selectWorker(roster, null), null);
+  assert.equal(selectWorker(roster, undefined), null);
+  assert.equal(selectWorker(roster, 123), null);
+});
+
+test('selectWorker handles malformed non-object currentLoad gracefully', () => {
+  const roster = [{ id: 'w1', skills: ['node'], capacity: 10 }];
+  const selected = selectWorker(roster, 'node', 'invalid-load-string');
+  assert.equal(selected, 'w1');
+});

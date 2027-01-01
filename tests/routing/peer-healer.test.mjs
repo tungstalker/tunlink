@@ -41,3 +41,11 @@ test('monitorPeers handles mixed peer states correctly', async () => {
   assert.strictEqual(results[1].status, 'failed');
   assert.strictEqual(results[2].status, 'failed');
 });
+
+test('PeerHealer successfully recovers from transient heartbeat timeouts across retry attempts', async () => {
+  const healer = new PeerHealer({ simulateTransientFailure: true });
+  const result = await healer.healPeer('node-transient-1', 3);
+  assert.strictEqual(result.peerId, 'node-transient-1');
+  assert.strictEqual(result.status, 'healed');
+  assert.strictEqual(result.attempts, 3);
+});

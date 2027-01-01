@@ -14,15 +14,16 @@ export function normalizeRoster(roster) {
 }
 
   export function selectWorker(roster, requiredSkill, currentLoad = {}) {
+    if (typeof requiredSkill !== 'string' || requiredSkill.trim().length === 0) return null;
     const normalized = normalizeRoster(roster);
     const candidates = normalized.filter(
       (w) => w.skills.includes(requiredSkill) && w.capacity > 0
     );
     if (candidates.length === 0) return null;
-    currentLoad = currentLoad || {}; // Ensure currentLoad is an object
+    const safeLoad = (currentLoad && typeof currentLoad === 'object' && !Array.isArray(currentLoad)) ? currentLoad : {};
     candidates.sort((a, b) => {
-    const loadA = currentLoad[a.id] ?? 0;
-    const loadB = currentLoad[b.id] ?? 0;
+    const loadA = safeLoad[a.id] ?? 0;
+    const loadB = safeLoad[b.id] ?? 0;
     if (loadA !== loadB) return loadA - loadB;
     return a.id.localeCompare(b.id);
   });

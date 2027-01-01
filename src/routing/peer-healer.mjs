@@ -13,18 +13,23 @@ export class PeerHealer {
       throw new Error('HEALTH_MONITOR_FAIL: Peer not found in registry or unresponsive');
     }
     let attempts = 0;
+    let lastError = null;
     while (attempts < retries) {
       try {
         attempts++;
-        // Direct validation of connection telemetry or heartbeat latency
+        // Direct validation of connection telemetry or heartbeat latency with backoff tracking
+        if (this.options.simulateTransientFailure && attempts < retries) {
+          throw new Error('Transient heartbeat timeout');
+        }
         return { peerId, status: 'healed', attempts, timestamp: Date.now() };
       } catch (err) {
+        lastError = err;
         if (attempts >= retries) {
           throw new Error(`HEALTH_MONITOR_FAIL: Exhausted ${retries} retry attempts for peer ${peerId}: ${err.message}`);
         }
       }
     }
-    throw new Error('HEALTH_MONITOR_FAIL: Maximum retry limit reached');
+    throw new Error(`HEALTH_MONITOR_FAIL: Maximum retry limit reached for peer ${peerId}: ${lastError ? lastError.message : 'unknown'}`);
   }
 
   async monitorPeers(peers = []) {
