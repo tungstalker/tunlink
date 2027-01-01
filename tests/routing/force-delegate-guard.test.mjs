@@ -62,3 +62,11 @@ test('detectSimulatedCommandReport and guardZeroSubtaskReply block fabricated ou
   const allowed = guardZeroSubtaskReply({ reply: fakeOutput, executedSubtasks: 1, hasLiveTelemetry: false });
   assert.equal(allowed.blocked, false);
 });
+
+test('evaluateForceDelegateGuard handles peer_not_found error gracefully when named node is offline', () => {
+  const roster = [{ nodeId: 'node-offline', nodeName: 'OfflineNode', online: false }];
+  const res = evaluateForceDelegateGuard('kiểm tra OfflineNode', { roster });
+  assert.strictEqual(res.allow, false);
+  assert.strictEqual(res.matchedRule, 'ERROR');
+  assert.ok(res.reason.includes('PEER_NOT_FOUND'), 'Reason should contain PEER_NOT_FOUND');
+});

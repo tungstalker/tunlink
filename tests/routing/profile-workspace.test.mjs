@@ -17,3 +17,10 @@ test('sanitizeProfileIdForPath handles edge cases', () => {
   assert.equal(sanitizeProfileIdForPath('default'), 'default');
   assert.equal(sanitizeProfileIdForPath('my-profile_123'), 'my-profile_123');
 });
+
+test('diagnosePeerHealerHealth handles extreme latency and explicit errors without crashing', () => {
+  const res = diagnosePeerHealerHealth({ status: 'HEALTH_MONITOR_FAIL', latencyMs: 9999, error: 'Network socket timeout' });
+  assert.equal(res.healthy, false);
+  assert.equal(res.code, 'HEALTH_MONITOR_FAIL');
+  assert.match(res.message, /Network socket timeout/);
+});

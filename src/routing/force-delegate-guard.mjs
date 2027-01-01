@@ -102,7 +102,12 @@ export function resolveTargetNodeFromPrompt(instruction = '', roster = [], fallb
   if (list.length === 0) return fallbackNode || null;
 
   const named = matchNamedNode(instruction, list);
-  if (named) return named;
+  if (named) {
+    if (named.online === false) {
+      throw new Error('PEER_NOT_FOUND: Node is offline');
+    }
+    return named;
+  }
 
   const lower = String(instruction || '').toLowerCase();
   const desktops = list.filter((n) => n.deviceType !== 'mobile' && n.platform !== 'android');

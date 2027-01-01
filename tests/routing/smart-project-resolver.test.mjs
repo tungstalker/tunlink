@@ -139,3 +139,25 @@ test('resolveTargetProjectForPrompt handles peer_not_found gracefully', () => {
   assert.strictEqual(res.status, 'quick_media');
   assert.strictEqual(res.reason, 'peer_not_found_fallback');
 });
+
+test('should handle peer_not_found gracefully', () => {
+  const opts = {
+    prompt: 'Create an image',
+    history: [],
+    projects: [],
+    activeProjectSlug: '',
+    explicitProjectSlug: 'peer_not_found',
+    quickMediaOverride: false,
+    workspaceRoot: '/path/to/workspace',
+    mediaKind: 'image'
+  };
+
+  const result = resolveTargetProjectForPrompt(opts);
+
+  assert.strictEqual(result.status, 'quick_media');
+  assert.strictEqual(result.confidence, 0.9);
+  assert.strictEqual(result.project, null);
+  assert.strictEqual(result.targetDir, '/path/to/workspace/_quick-media');
+  assert.strictEqual(result.badge, '⚡ _quick-media');
+  assert.strictEqual(result.reason, 'peer_not_found_fallback');
+});
