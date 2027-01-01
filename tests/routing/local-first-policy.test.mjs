@@ -96,3 +96,12 @@ test('getM6Status returns correct tally', () => {
   assert.equal(status.availableM6, 1);
   assert.deepEqual(status.names, ['Quangs-Mac-Mini.local']);
 });
+
+test('additional edge cases for local-first-policy input safety and robustness', () => {
+  const resNull = resolveLocalFirstWorker(null, null, undefined, null);
+  assert.equal(resNull.strategy, 'fallback');
+  const resInvalid = resolveLocalFirstWorker(123, 'not-an-array', -5, 'not-an-object');
+  assert.equal(resInvalid.strategy, 'fallback');
+  assert.deepEqual(getM6Status(null), { totalM6: 0, availableM6: 0, names: [] });
+  assert.equal(roundRobinM6Index(NaN, 3), 0);
+});

@@ -117,8 +117,9 @@ export function roundRobinM6Index(callIndex, nodeCount) {
  * @returns {{ node: object|null, strategy: 'local-first'|'fallback', nodeId: string|null, engine: string }}
  */
 export function resolveLocalFirstWorker(taskType, allNodes, callIndex = 0, options = {}) {
+  const safeTaskType = typeof taskType === 'string' ? taskType : String(taskType || '');
   const safeOptions = options && typeof options === 'object' ? options : {};
-  if (safeOptions.forceCloud || !isLocalFirstTask(taskType)) {
+  if (safeOptions.forceCloud || !isLocalFirstTask(safeTaskType)) {
     return { node: null, strategy: 'fallback', nodeId: null, engine: 'external-api' };
   }
   const nodesArr = Array.isArray(allNodes) ? allNodes : [];

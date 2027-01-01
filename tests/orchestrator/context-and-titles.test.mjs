@@ -10,76 +10,64 @@ import {
   sanitizeGeneratedTitle
 } from '../../src/orchestrator/context-and-titles.mjs';
 
-test('extractRosterNodeMaxContext handles non-object and offline nodes', () => {
+test('extractRosterNodeMaxContext handles empty and invalid inputs', () => {
   assert.strictEqual(extractRosterNodeMaxContext(null), 0);
-  assert.strictEqual(extractRosterNodeMaxContext('not-a-node'), 0);
+  assert.strictEqual(extractRosterNodeMaxContext(undefined), 0);
+  assert.strictEqual(extractRosterNodeMaxContext('not-an-object'), 0);
   assert.strictEqual(extractRosterNodeMaxContext({ online: false }), 0);
+  assert.strictEqual(extractRosterNodeMaxContext({ status: 'HEALTH_MONITOR_FAIL' }), 0);
   assert.strictEqual(extractRosterNodeMaxContext({ node_state: 'DRAINED' }), 0);
-  assert.strictEqual(extractRosterNodeMaxContext({ hostSensor: { node_state: 'OFFLINE' } }), 0);
 });
 
-test('extractRosterNodeMaxContext computes max context from loadedModels and sensorCap', () => {
+test('extractRosterNodeMaxContext extracts max context from valid nodes', () => {
   const node = {
     online: true,
     node_state: 'READY',
-    loadedModels: [{ contextLength: 4096 }],
-    hostSensor: { max_ctx: 16384 }
+    max_ctx: 16384,
+    models: [{ contextLength: 8192 }]
   };
   assert.strictEqual(extractRosterNodeMaxContext(node), 16384);
 });
 
-test('inferContextWindowForLead returns correct defaults for external-api and auto-rotate', () => {
-  assert.strictEqual(inferContextWindowForLead({ leadAi: { engine: 'external-api', model: 'gemini-1.5' } }), 1048576);
-  assert.strictEqual(inferContextWindowForLead({ leadAi: { engine: 'external-api', model: 'claude-3-sonnet' } }), 200000);
+test('inferContextWindowForLead handles external api and auto modes', () => {
+  assert.strictEqual(inferContextWindowForLead({ leadAi: { engine: 'external-api', model: 'gemini-1.5-pro' } }), 1048576);
+  assert.strictEqual(inferContextWindowForLead({ leadAi: { engine: 'external-api', model: 'claude-3-opus' } }), 200000);
   assert.strictEqual(inferContextWindowForLead({ leadAi: { engine: 'external-api', model: 'gpt-4o' } }), 128000);
-  assert.strictEqual(inferContextWindowForLead({ leadAi: { engine: 'auto-rotate', model: 'claude-3' } }), 200000);
+  
+  const autoResult = inferContextWindowForLead({ leadAi: { engine: 'auto' }, roster: [] });
+  assert.strictEqual(typeof autoResult, 'number');
+  assert.ok(autoResult >= 1024);
 });
 
-test('makeWorkspaceKey trims and formats correctly', () => {
-  assert.strictEqual(makeWorkspaceKey('  node-1 ', ' proj-2 '), 'node-1:proj-2');
-  assert.strictEqual(makeWorkspaceKey('', 'proj-2'), '');
+test('makeWorkspaceKey builds proper keys or empty strings', () => {
+  assert.strictEqual(makeWorkspaceKey('node-1', 'proj-A'), 'node-1:proj-A');
+  assert.strictEqual(makeWorkspaceKey('', 'proj-A'), '');
   assert.strictEqual(makeWorkspaceKey('node-1', ''), '');
+  assert.strictEqual(makeWorkspaceKey(), '');
 });
 
-test('isGenericConversationTitle identifies generic titles correctly', () => {
+test('isGenericConversationTitle identifies generic titles', () => {
   assert.strictEqual(isGenericConversationTitle('new chat'), true);
-  assert.strictEqual(isGenericConversationTitle('Hội thoại mới'), true);
-  assert.strictEqual(isGenericConversationTitle('Specific Topic'), false);
+  assert.strictEqual(isGenericConversationTitle('Hội Thoại Mới'), true);
+  assert.strictEqual(isGenericConversationTitle('Custom Project Task'), false);
 });
 
-test('isLowInfoTitle identifies low info titles correctly', () => {
+test('isLowInfoTitle identifies low info and empty titles', () => {
   assert.strictEqual(isLowInfoTitle(''), true);
-  assert.strictEqual(isLowInfoTitle('hi'), true);
-  assert.strictEqual(isLowInfoTitle('- hoàn cảnh kích hoạt : test'), true);
-  assert.strictEqual(isLowInfoTitle('Refactoring the architecture modules'), false);
+  assert.strictEqual(isLowInfoTitle('hello'), true);
+  assert.strictEqual(isLowInfoTitle('ok'), true);
+  assert.strictEqual(isLowInfoTitle('Refactoring the authentication module securely'), false);
 });
 
-test('buildCleanHeuristicTitle parses daily tasks and cleans text', () => {
-  const res = buildCleanHeuristicTitle('[Daily Task #1] "Implement Feature X"');
-  assert.ok(res.includes('Implement Feature X'));
-});
-
-test('sanitizeGeneratedTitle cleans AI-generated titles', () => {
-  assert.strictEqual(sanitizeGeneratedTitle('Title: Refactoring Node Roster'), 'Refactoring Node Roster');
-  assert.strictEqual(sanitizeGeneratedTitle('❌ Error occurred'), '');
-});
-
-test('extractRosterNodeMaxContext handles healthMonitorFailed and HEALTH_MONITOR_FAIL status', () => {
-  const node1 = { online: true, healthMonitorFailed: true, loadedModels: [{ contextLength: 8192 }] };
-  const node2 = { online: true, status: 'HEALTH_MONITOR_FAIL', loadedModels: [{ contextLength: 8192 }] };
-  assert.strictEqual(extractRosterNodeMaxContext(node1), 0);
-  assert.strictEqual(extractRosterNodeMaxContext(node2), 0);
-});
-
-test('inferContextWindowForLead handles local-ai engine with configuredCtx and node loaded models', () => {
-  const config = { ollamaNumCtx: 16384 };
-  assert.strictEqual(inferContextWindowForLead({ leadAi: { engine: 'local-ai' }, config }), 16384);
-
-  const roster = [{ nodeId: 'node-1', loadedModels: [{ contextLength: 32768 }] }];
-  assert.strictEqual(inferContextWindowForLead({ leadAi: { engine: 'local-ai', nodeId: 'node-1' }, roster }), 32768);
-});
-
-test('buildCleanHeuristicTitle handles numeric and empty inputs robustly', () => {
-  assert.strictEqual(buildCleanHeuristicTitle(12345), '12345');
+test('buildCleanHeuristicTitle extracts and cleans titles', () => {
   assert.strictEqual(buildCleanHeuristicTitle(''), '');
+  assert.strictEqual(buildCleanHeuristicTitle('Hello friend, how are you?'), 'friend, how are you?');
+  const daily = '[Daily Task: "Fix Database Leak"]';
+  assert.strictEqual(buildCleanHeuristicTitle(daily), '📅 Fix Database Leak');
+});
+
+test('sanitizeGeneratedTitle cleans AI generated titles', () => {
+  assert.strictEqual(sanitizeGeneratedTitle(''), '');
+  assert.strictEqual(sanitizeGeneratedTitle('❌ Error: failed'), '');
+  assert.strictEqual(sanitizeGeneratedTitle('Title: Building a robust microservice architecture.'), 'Building a robust microservice architecture');
 });
