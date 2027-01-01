@@ -115,3 +115,22 @@ test('SwarmLeaseFailover handles healthy status toggling', () => {
   const lease = swarm.acquire('m1');
   assert.strictEqual(lease, null);
 });
+
+test('SwarmLeaseFailover handles no_healthy_members scenario', async () => {
+  let failoverEvent = null;
+  const swarm = new SwarmLeaseFailover({ onFailover: (ev) => { failoverEvent = ev; } });
+  swarm.addMember({ id: 'm1', healthy: false });
+  const result = await swarm.failover();
+  assert.strictEqual(result, null);
+  assert.strictEqual(swarm.leaderId, null);
+  assert.deepEqual(failoverEvent, { from: null, to: null, reason: 'no_healthy_members' });
+});
+
+test('SwarmLeaseFailover getActiveLeases returns only valid leases', () => {
+  const swarm = new SwarmLeaseFailover({ leaseTtlMs: 100 });
+  swarm.addMember({ id: 'm1' });
+  swarm.acquire('m1');
+  const active = swarm.getActiveLeases();
+  assert.strictEqual(active.length, 1);
+  assert.strictEqual(active[0].memberId, 'm1');
+});

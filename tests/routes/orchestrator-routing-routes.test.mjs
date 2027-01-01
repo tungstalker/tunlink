@@ -417,3 +417,72 @@ test('handleOrchestratorRoutingRoutes - returns false for unsupported method on 
   assert.strictEqual(handled, false);
   assert.strictEqual(jsonCalled, false);
 });
+
+const defaultCtx = {
+  pathname: '/api/routing/orchestrator',
+  url: new URL('http://localhost/api/routing/orchestrator'),
+  sendJson: (_res, _status, body) => body,
+  orchestratorBrainStore: {
+    getConfig: () => ({ config: {}, resolved: null, candidates: [] }),
+    updateConfig: () => ({ ok: true, config: {} }),
+  },
+  profileSessions: {
+    extractClientIdFromRequest: () => '',
+    getClientSession: () => ({ activeProfile: 'default' }),
+  },
+};
+
+const makeMockReq = (overrides = {}) => ({
+  method: 'GET',
+  url: 'http://localhost/api/routing/orchestrator',
+  headers: {},
+  ...overrides,
+});
+
+const makeMockRes = () => ({
+  statusCode: null,
+  sent: null,
+  json: null,
+  setHeader: () => {},
+  end: (data) => { this.sent = data; },
+});
+
+test('handleOrchestratorRoutingRoutes returns false for non-matching pathname', async () => {
+  const req = makeMockReq();
+  const res = makeMockRes();
+  const ctx = { ...defaultCtx, pathname: '/api/other' };
+  const result = await handleOrchestratorRoutingRoutes(req, res, ctx);
+  assert.equal(result, false);
+});
+
+test('handleOrchestratorRoutingRoutes handles GET config request', async () => {
+  const req = makeMockReq({ method: 'GET' });
+  const res = makeMockRes();
+  const ctx = { ...defaultCtx };
+  const result = await handleOrchestratorRoutingRoutes(req, res, ctx);
+  assert.equal(result, true);
+});
+
+test('handleOrchestratorRoutingRoutes handles POST config update', async () => {
+  const req = makeMockReq({ method: 'POST' });
+  const res = makeMockRes();
+  const ctx = { ...defaultCtx };
+  const result = await handleOrchestratorRoutingRoutes(req, res, ctx);
+  assert.equal(typeof result, 'boolean');
+});
+
+test('handleOrchestratorRoutingRoutes handles missing orchestratorBrainStore gracefully', async () => {
+  const req = makeMockReq();
+  const res = makeMockRes();
+  const ctx = { ...defaultCtx, orchestratorBrainStore: null };
+  const result = await handleOrchestratorRoutingRoutes(req, res, ctx);
+  assert.equal(typeof result, 'boolean');
+});
+
+test('handleOrchestratorRoutingRoutes handles missing profileSessions gracefully', async () => {
+  const req = makeMockReq();
+  const res = makeMockRes();
+  const ctx = { ...defaultCtx, profileSessions: null };
+  const result = await handleOrchestratorRoutingRoutes(req, res, ctx);
+  assert.equal(typeof result, 'boolean');
+});
