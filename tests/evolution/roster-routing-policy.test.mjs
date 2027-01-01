@@ -131,3 +131,18 @@ test('selectWorker handles malformed non-object currentLoad gracefully', () => {
   const selected = selectWorker(roster, 'node', 'invalid-load-string');
   assert.equal(selected, 'w1');
 });
+
+test('selectWorker handles candidate with non-numeric currentLoad value gracefully', () => {
+  const roster = [{ id: 'w1', skills: ['node'], capacity: 10 }];
+  const selected = selectWorker(roster, 'node', { w1: 'nan-load' });
+  assert.equal(selected, 'w1');
+});
+
+test('normalizeRoster filters out non-object roster items and invalid capacity', () => {
+  const roster = [null, undefined, 'string-item', { id: 'w1', skills: ['node'], capacity: NaN }, { id: 'w2', skills: 'not-array', capacity: Infinity }];
+  const normalized = normalizeRoster(roster);
+  assert.equal(normalized.length, 2);
+  assert.equal(normalized[0].capacity, 0);
+  assert.equal(normalized[1].capacity, 0);
+  assert.deepEqual(normalized[1].skills, []);
+});
