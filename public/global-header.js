@@ -103,7 +103,7 @@
 
   async function refreshHelpBadge() {
     const badge = document.getElementById('tl-gh-help-badge');
-    if (!badge) return;
+    if (!badge || typeof badge.classList === 'undefined') return;
     try {
       const res = await fetch('/api/help/requests', { cache: 'no-store' });
       if (!res.ok) return;

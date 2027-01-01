@@ -513,3 +513,30 @@ describe('normalizeLifecycleError HEALTH_MONITOR_FAIL handling', () => {
     assert.equal(typeof res.timestamp, 'number');
   });
 });
+
+describe('chat-lifecycle-helpers large message edge cases', () => {
+  it('detectRelatedProjectForConversation handles very large message text', () => {
+    const bigText = 'my-tunnel project discussion '.repeat(5000);
+    const result = detectRelatedProjectForConversation({
+      messages: [{ role: 'user', text: bigText }],
+      projects: [{ projectId: 'p1', projectName: 'my-tunnel' }]
+    });
+    assert.ok(result !== null);
+    assert.equal(result.projectId, 'p1');
+  });
+
+  it('executeChatLifecycleTurn handles task returning a large string', async () => {
+    const big = 'x'.repeat(100000);
+    const res = await executeChatLifecycleTurn(async () => big);
+    assert.equal(res.success, true);
+    assert.equal(res.result.length, 100000);
+    assert.equal(res.error, null);
+  });
+
+  it('formatRelativeShortTime handles very large timestamp diff', () => {
+    const NOW = 1700000000000;
+    const result = formatRelativeShortTime(NOW - 10 * 365 * 86400000, NOW);
+    assert.equal(typeof result, 'string');
+    assert.ok(result.endsWith('w'));
+  });
+});

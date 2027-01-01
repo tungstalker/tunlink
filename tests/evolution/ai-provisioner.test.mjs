@@ -43,11 +43,17 @@ test('createTier1SwarmCaller - throws on invalid fetch function', async () => {
 });
 
 test('planCapabilityProvision - retries and falls back on guardrail rejection', async () => {
-  const mockCaller = async () => '{"action":"pull_model","model_id":"invalid-model"}';
+  let callCount = 0;
+  const mockCaller = async () => {
+    callCount++;
+    return '{"action":"pull_model","model_id":"invalid-model","target_node_id":"n1","target_slot_id":"s1","engine":"e1","estimated_vram_gb":1,"estimated_disk_gb":1,"reasoning":"test"}';
+  };
   const result = await planCapabilityProvision('text-generation', [], {
     callPlannerFn: mockCaller,
+    maxRetries: 1,
     guardrailOptions: { ledger: { listQuarantined: () => [] } }
   });
+  assert.equal(callCount, 2, 'Should have retried once');
   assert.equal(result.fallback, true);
   assert.equal(result.plan.action, 'route_cloud_api');
 });
