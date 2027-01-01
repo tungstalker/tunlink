@@ -155,3 +155,18 @@ test('selectWorker handles non-finite capacity by treating as zero', () => {
   const selected = selectWorker(roster, 'node');
   assert.strictEqual(selected, 'w1');
 });
+
+test('normalizeRoster returns empty array for empty input', () => {
+  assert.deepEqual(normalizeRoster([]), []);
+});
+
+test('selectWorker returns null for empty roster', () => {
+  assert.equal(selectWorker([], 'node'), null);
+});
+
+test('summarizeRoster handles empty roster gracefully', () => {
+  const summary = summarizeRoster([]);
+  assert.equal(summary.workerCount, 0);
+  assert.equal(summary.totalCapacity, 0);
+  assert.deepEqual(summary.uniqueSkills, []);
+});

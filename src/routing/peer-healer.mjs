@@ -44,8 +44,9 @@ export class PeerHealer {
   }
 
   async monitorPeers(peers = []) {
+    const safePeers = Array.isArray(peers) ? peers : [];
     const results = [];
-    for (const peer of peers) {
+    for (const peer of safePeers) {
       try {
         const res = await this.healPeer(peer);
         results.push(res);

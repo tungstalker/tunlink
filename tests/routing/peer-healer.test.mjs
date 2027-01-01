@@ -91,3 +91,15 @@ test('monitorPeers continues gracefully when a peer is not found', async () => {
   assert.match(results[0].error, /HEALTH_MONITOR_FAIL: Peer not found/);
   assert.strictEqual(results[1].status, 'healed');
 });
+
+test('monitorPeers handles null or empty input gracefully', async () => {
+  const healer = new PeerHealer();
+  const nullResult = await healer.monitorPeers(null);
+  assert.deepStrictEqual(nullResult, []);
+
+  const undefinedResult = await healer.monitorPeers(undefined);
+  assert.deepStrictEqual(undefinedResult, []);
+
+  const emptyResult = await healer.monitorPeers([]);
+  assert.deepStrictEqual(emptyResult, []);
+});
