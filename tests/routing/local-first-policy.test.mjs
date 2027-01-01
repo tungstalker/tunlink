@@ -207,3 +207,33 @@ test('getM6Status should return the correct M6 status', () => {
   assert.strictEqual(m6Status.availableM6, 2);
   assert.deepStrictEqual(m6Status.names, ['Quangs-Mac-Mini.local', 'Tungs-Mac-Mini.local']);
 });
+
+test('isMacMiniM6Available handles extreme edge cases', () => {
+  assert.strictEqual(isMacMiniM6Available({}), false);
+  assert.strictEqual(isMacMiniM6Available({ nodeName: 'Unknown' }), false);
+  assert.strictEqual(isMacMiniM6Available({ nodeName: 'Quangs-Mac-Mini.local', online: true, slots: 5, maxSlots: 4 }), false);
+});
+
+test('resolveLocalFirstWorker handles null/undefined inputs gracefully', () => {
+  const res = resolveLocalFirstWorker(null, null, 0, null);
+  assert.strictEqual(res.strategy, 'fallback');
+  assert.strictEqual(res.engine, 'external-api');
+});
+
+test('isLocalFirstTask handles non-string inputs', () => {
+  assert.strictEqual(isLocalFirstTask(123), false);
+  assert.strictEqual(isLocalFirstTask({}), false);
+  assert.strictEqual(isLocalFirstTask(undefined), false);
+});
+
+test('roundRobinM6Index handles non-numeric callIndex', () => {
+  assert.strictEqual(roundRobinM6Index('abc', 2), 0);
+  assert.strictEqual(roundRobinM6Index(NaN, 2), 0);
+});
+
+test('getM6Status handles non-array input', () => {
+  const status = getM6Status('not-an-array');
+  assert.strictEqual(status.totalM6, 0);
+  assert.strictEqual(status.availableM6, 0);
+  assert.deepStrictEqual(status.names, []);
+});

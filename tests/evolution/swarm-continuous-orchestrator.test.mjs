@@ -123,3 +123,29 @@ test('SwarmContinuousOrchestrator handles empty input', () => {
   assert.ok(orchestrator);
   assert.strictEqual(orchestrator.state.projectPath, '');
 });
+
+test('SwarmContinuousOrchestrator initialization and state', () => {
+  const orchestrator = new SwarmContinuousOrchestrator({ dataDir: '/tmp/test-swarm' });
+  const status = orchestrator.getStatus();
+  assert.strictEqual(status.running, false);
+  assert.strictEqual(status.currentPhase, 'idle');
+  assert.strictEqual(status.cycleCount, 0);
+});
+
+test('SwarmContinuousOrchestrator pause logic', () => {
+  const orchestrator = new SwarmContinuousOrchestrator();
+  orchestrator.state.running = true;
+  orchestrator.state.currentPhase = 'work';
+  const result = orchestrator.pause();
+  assert.strictEqual(result.paused, true);
+  assert.strictEqual(orchestrator.state.running, false);
+  assert.strictEqual(orchestrator.state.currentPhase, 'paused');
+  assert.strictEqual(orchestrator.state.stopReason, 'PAUSED_BY_USER');
+});
+
+test('SwarmContinuousOrchestrator handles invalid project path', async () => {
+  const orchestrator = new SwarmContinuousOrchestrator();
+  const result = await orchestrator.start24x7({ projectPath: '/non-existent-path-12345' });
+  assert.strictEqual(result.ok, false);
+  assert.strictEqual(result.code, 'PROJECT_PATH_MISSING');
+});
