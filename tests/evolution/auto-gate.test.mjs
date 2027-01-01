@@ -118,3 +118,10 @@ test('auto-gate: runEvolutionAutoGate allows valid domain file evolution and che
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('auto-gate: checkDomainFileSizeGuard handles invalid input types gracefully', () => {
+  const res = checkDomainFileSizeGuard({ changedFiles: null });
+  assert.strictEqual(res.ok, true);
+  assert.strictEqual(res.violations.length, 0);
+  assert.strictEqual(res.reason.includes('Invalid input'), true);
+});

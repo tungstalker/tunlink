@@ -299,3 +299,24 @@ test('orchestrator brain selection handles peer-healer HEALTH_MONITOR_FAIL and s
   assert.equal(res.node_id, 'node-healthy-peer');
   assert.ok(res.score > 0);
 });
+
+test('orchestrator brain selection explicitly excludes nodes with HEALTH_MONITOR_FAIL status', () => {
+  const nodes = [
+    {
+      nodeId: 'node-bad',
+      online: true,
+      health_status: 'HEALTH_MONITOR_FAIL',
+      fact_sheet: { compute_slots: [{ slot_id: 'gpu0', kind: 'cuda', engines: ['ollama'], loaded_models: ['model-a'], vram_total_gb: 8 }] }
+    },
+    {
+      nodeId: 'node-good',
+      online: true,
+      health_status: 'OK',
+      fact_sheet: { compute_slots: [{ slot_id: 'gpu0', kind: 'cuda', engines: ['ollama'], loaded_models: ['model-a'], vram_total_gb: 8 }] }
+    }
+  ];
+
+  const res = selectOrchestratorBrain({ nodes, taskType: 'general' });
+  assert.equal(res.node_id, 'node-good');
+  assert.notEqual(res.node_id, 'node-bad');
+});

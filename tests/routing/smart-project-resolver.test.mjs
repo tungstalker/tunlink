@@ -161,3 +161,19 @@ test('should handle peer_not_found gracefully', () => {
   assert.strictEqual(result.badge, '⚡ _quick-media');
   assert.strictEqual(result.reason, 'peer_not_found_fallback');
 });
+
+test('resolveTargetProjectForPrompt handles HEALTH_MONITOR_FAIL and peer_not_found signals', () => {
+  const result = resolveTargetProjectForPrompt({
+    explicitProjectSlug: 'health_monitor_fail',
+    workspaceRoot: '/tmp'
+  });
+  assert.strictEqual(result.status, 'quick_media');
+  assert.strictEqual(result.reason, 'peer_not_found_fallback');
+
+  const result2 = resolveTargetProjectForPrompt({
+    explicitProjectSlug: 'peer_123_timeout',
+    workspaceRoot: '/tmp'
+  });
+  assert.strictEqual(result2.status, 'quick_media');
+  assert.strictEqual(result2.reason, 'peer_not_found_fallback');
+});

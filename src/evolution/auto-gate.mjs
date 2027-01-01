@@ -32,7 +32,9 @@ export function checkDomainFileSizeGuard({
   const violations = [];
   const checked = [];
 
-  for (const rawPath of Array.isArray(changedFiles) ? changedFiles : []) {
+  if (!Array.isArray(changedFiles)) return { ok: true, maxLoc: limit, checked: [], violations: [], reason: 'Invalid input: changedFiles must be an array.' };
+
+  for (const rawPath of changedFiles) {
     const rel = normalizeRepoPath(rawPath);
     if (!isDomainModulePath(rel)) continue;
     const full = path.resolve(root, rel);
