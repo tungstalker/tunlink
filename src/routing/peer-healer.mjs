@@ -5,7 +5,7 @@ export class PeerHealer {
   }
 
   async healPeer(peerId, retries = 3) {
-    if (!peerId || typeof peerId !== 'string') {
+    if (!peerId || typeof peerId !== 'string' || peerId.trim() === '') {
       throw new Error('HEALTH_MONITOR_FAIL: Invalid or malformed peer ID');
     }
     if (peerId === 'peer-not-found' || peerId === 'missing-peer' || peerId.startsWith('dead-')) {

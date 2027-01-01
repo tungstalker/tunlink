@@ -46,3 +46,11 @@ test('monitorPeers tracks consecutive failures and retry telemetry correctly', a
   assert.strictEqual(results[1].status, 'failed');
   assert.ok(healer.failures.get('missing-peer').includes('HEALTH_MONITOR_FAIL'));
 });
+
+test('PeerHealer graceful handling of empty or whitespace peerId', async () => {
+  const healer = new PeerHealer();
+  await assert.rejects(
+    () => healer.healPeer('   '),
+    /HEALTH_MONITOR_FAIL/
+  );
+});
