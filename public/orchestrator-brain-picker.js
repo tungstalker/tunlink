@@ -52,7 +52,15 @@
 
   function renderLabel(state) {
     const valEl = byId('stat-aihub');
+if (!valEl) {
+  console.error('Missing DOM element with ID: stat-aihub');
+  return;
+}
     const warnEl = byId('stat-aihub-warn');
+if (!warnEl) {
+  console.error('Missing DOM element with ID: stat-aihub-warn');
+  return;
+}
     if (!valEl) return;
     const resolved = state?.resolved || null;
     if (resolved?.summary_label) {
@@ -297,6 +305,10 @@
   function bind() {
     ensureStyles();
     const card = document.getElementById('stat-aihub-card');
+if (!card) {
+  console.error('Missing DOM element with ID: stat-aihub-card');
+  return;
+}
     if (card && !card.dataset.tlBrainBound) {
       card.dataset.tlBrainBound = '1';
       card.addEventListener('click', (ev) => { ev.stopPropagation(); openPopover(card); });

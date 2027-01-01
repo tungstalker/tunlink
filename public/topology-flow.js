@@ -1569,6 +1569,10 @@
     return out;
   }
 
+  function resolveTopoElement(id) {
+    return document.getElementById(id);
+  }
+
   function computeEdgePathData(fromNode, toNode, edge, bundledPaths) {
     if (bundledPaths && edge && bundledPaths.has(edge.id)) {
       return bundledPaths.get(edge.id);
