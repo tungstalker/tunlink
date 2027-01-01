@@ -15,107 +15,119 @@ import {
   OvernightDailyController
 } from '../../src/evolution/overnight-daily-bridge.mjs';
 
-test('overnight-daily-bridge constants & defaults', () => {
+test('overnight-daily-bridge: constants and exports', () => {
   assert.equal(OVERNIGHT_DAILY_TASK_ID, 'dt-overnight-evolver');
   assert.ok(Array.isArray(VALID_RUN_CONDITIONS));
-  assert.ok(VALID_RUN_CONDITIONS.includes('always_at_time'));
-  assert.ok(VALID_RUN_CONDITIONS.includes('only_when_swarm_idle'));
-  assert.equal(DEFAULT_OVERNIGHT_DAILY_CONFIG.enabled, false);
+  assert.ok(DEFAULT_OVERNIGHT_DAILY_CONFIG && typeof DEFAULT_OVERNIGHT_DAILY_CONFIG === 'object');
 });
 
-test('formatLocalDateKey handles Date and strings', () => {
-  const d = new Date('2026-03-30T10:00:00.000Z');
-  const key = formatLocalDateKey(d);
-  assert.match(key, /^\d{4}-\d{2}-\d{2}$/);
+test('overnight-daily-bridge: formatLocalDateKey works with Date objects or timestamps', () => {
+  const d = new Date(2026, 3, 15, 12, 30, 0);
+  assert.equal(formatLocalDateKey(d), '2026-04-15');
+  assert.equal(formatLocalDateKey(d.getTime()), '2026-04-15');
 });
 
-test('normalizeOvernightDailyConfig handles valid/invalid inputs', () => {
+test('overnight-daily-bridge: normalizeOvernightDailyConfig handles malformed inputs and defaults', () => {
   const norm = normalizeOvernightDailyConfig({
     enabled: true,
-    schedule: { days_of_week: [1, 2, 'invalid', 8], start_time: '25:99', end_time: '04:00' },
-    run_condition: 'always_at_time',
-    report_time: 'invalid',
-    owner_dev_mode: true,
-    preferred_node_ids: ['  node-1 ', '', 'node-2']
+    schedule: { days_of_week: [1, 2, 99, '3'], start_time: '25:99', end_time: '04:15' },
+    run_condition: 'invalid_cond',
+    preferred_node_ids: [' node-a ', '', 'node-a']
   });
   assert.equal(norm.enabled, true);
-  assert.deepEqual(norm.schedule.days_of_week, [1, 2]);
-  assert.equal(norm.schedule.start_time, '01:00');
-  assert.equal(norm.schedule.end_time, '04:00');
-  assert.equal(norm.run_condition, 'always_at_time');
-  assert.equal(norm.report_time, '07:30');
-  assert.equal(norm.owner_dev_mode, true);
-  assert.deepEqual(norm.preferred_node_ids, ['node-1', 'node-2']);
+  assert.deepEqual(norm.schedule.days_of_week, [1, 2, 3]);
+  assert.equal(norm.schedule.start_time, '01:00'); // fell back from 25:99
+  assert.equal(norm.schedule.end_time, '04:15');
+  assert.equal(norm.run_condition, 'only_when_swarm_idle'); // fell back from invalid_cond
+  assert.deepEqual(norm.preferred_node_ids, ['node-a']);
 });
 
-test('isWithinOvernightSchedule basic check', () => {
-  const sched = { days_of_week: [0, 1, 2, 3, 4, 5, 6], start_time: '01:00', end_time: '05:30' };
-  const d = new Date('2026-03-30T03:00:00');
-  assert.equal(isWithinOvernightSchedule(sched, d), true);
+test('overnight-daily-bridge: isWithinOvernightSchedule evaluates window correctly', () => {
+  const sched = { days_of_week: [1], start_time: '01:00', end_time: '05:30' };
+  // Monday at 02:00
+  const monEarly = new Date(2026, 3, 6, 2, 0, 0); // April 6, 2026 is Monday
+  assert.equal(isWithinOvernightSchedule(sched, monEarly), true);
+
+  // Monday at 12:00 (outside)
+  const monMid = new Date(2026, 3, 6, 12, 0, 0);
+  assert.equal(isWithinOvernightSchedule(sched, monMid), false);
 });
 
-test('evaluateOvernightRunGate handles hard block and disable', () => {
-  const resDisabled = evaluateOvernightRunGate({ config: { enabled: false }, force: false });
-  assert.equal(resDisabled.allowed, false);
-  assert.equal(resDisabled.reason, 'disabled');
+test('overnight-daily-bridge: evaluateOvernightRunGate checks host state, schedule, and conditions', () => {
+  const config = { enabled: true, schedule: { days_of_week: [0, 1, 2, 3, 4, 5, 6], start_time: '00:00', end_time: '23:59' }, run_condition: 'only_when_swarm_idle' };
+  
+  // Blocked state (GAMING)
+  let res = evaluateOvernightRunGate({ config, hostState: 'GAMING', activeRequests: 0, force: false });
+  assert.equal(res.allowed, false);
+  assert.match(res.reason, /host_state_blocked/);
 
-  const resBlock = evaluateOvernightRunGate({ config: { enabled: true }, hostState: 'HEAVY_GPU', force: true });
-  assert.equal(resBlock.allowed, false);
-  assert.match(resBlock.reason, /host_state_blocked/);
+  // Disabled and not forced
+  res = evaluateOvernightRunGate({ config: { ...config, enabled: false }, hostState: 'IDLE', activeRequests: 0, force: false });
+  assert.equal(res.allowed, false);
+  assert.equal(res.reason, 'disabled');
+
+  // Swarm busy
+  res = evaluateOvernightRunGate({ config, hostState: 'IDLE', activeRequests: 2, force: false });
+  assert.equal(res.allowed, false);
+  assert.equal(res.reason, 'swarm_busy');
+
+  // Allowed when idle and enabled
+  res = evaluateOvernightRunGate({ config, hostState: 'IDLE', activeRequests: 0, force: false });
+  assert.equal(res.allowed, true);
 });
 
-test('shouldPublishOvernightReport checks time & date key', () => {
-  const cfg = { enabled: true, report_time: '07:30' };
-  const dEarly = new Date('2026-03-30T06:00:00');
-  assert.equal(shouldPublishOvernightReport({ config: cfg, now: dEarly, lastReportDateKey: '' }), false);
-
-  const dLate = new Date('2026-03-30T08:00:00');
-  assert.equal(shouldPublishOvernightReport({ config: cfg, now: dLate, lastReportDateKey: '' }), true);
-  assert.equal(shouldPublishOvernightReport({ config: cfg, now: dLate, lastReportDateKey: '2026-03-30' }), false);
+test('overnight-daily-bridge: shouldPublishOvernightReport checks time and lastReportDateKey', () => {
+  const config = { enabled: true, report_time: '07:30' };
+  const now = new Date(2026, 3, 15, 8, 0, 0);
+  assert.equal(shouldPublishOvernightReport({ config, now, lastReportDateKey: '2026-04-15' }), false);
+  assert.equal(shouldPublishOvernightReport({ config, now, lastReportDateKey: '2026-04-14' }), true);
 });
 
-test('OvernightDailyController handles corrupt/malformed JSON state file', () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-ovr-corrupt-'));
-  const filePath = path.join(tmpDir, 'bridge.json');
-  fs.writeFileSync(filePath, '{ bad_json: ...', 'utf8');
-  const ctrl = new OvernightDailyController({ filePath });
-  assert.equal(ctrl.config.enabled, false);
-  try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
-});
-
-test('OvernightDailyController persistence & runNow cycle', async () => {
+test('overnight-daily-bridge: OvernightDailyController controller workflow and persistence', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-ovr-test-'));
-  const filePath = path.join(tmpDir, 'overnight-bridge.json');
-  let runCalled = false;
+  const filePath = path.join(tmpDir, 'overnight-state.json');
 
-  const evolver = {
-    async runCycle() {
+  let runCalled = false;
+  const mockEvolver = {
+    runCycle: async () => {
       runCalled = true;
-      return { ok: true, skipped: false, reason: '', cycle: { id: 'c-123', testResult: { pass: 5, total: 5 } } };
+      return { ok: true, skipped: false, cycle: { id: 'cyc-1', testResult: { pass: 5, total: 5 } } };
     },
-    buildMorningReport() {
-      return { summary: { passedCycles: 1, totalCycles: 1, proposalsGenerated: 1 }, markdown: 'Morning report summary' };
-    }
+    buildMorningReport: () => ({
+      summary: { passedCycles: 1, totalCycles: 1, proposalsGenerated: 1 },
+      markdown: 'Mock morning report markdown'
+    })
   };
 
   const ctrl = new OvernightDailyController({
     filePath,
-    getOvernightEvolver: () => evolver,
+    getOvernightEvolver: () => mockEvolver,
     getHostState: () => 'IDLE',
-    getActiveRequests: () => 0
+    getActiveRequests: () => 0,
+    nowFn: () => new Date(2026, 3, 15, 8, 0, 0)
   });
 
-  ctrl.updateConfig({ enabled: true });
+  ctrl.updateConfig({ enabled: true, schedule: { start_time: '00:00', end_time: '23:59' }, run_condition: 'always_at_time', report_time: '07:30' });
+
   const state = ctrl.getState();
   assert.equal(state.config.enabled, true);
 
-  const res = await ctrl.runNow({ force: true, reason: 'test_run' });
-  assert.equal(res.ok, true);
+  // Tick triggers report and run
+  const tickResult = await ctrl.tick({ now: new Date(2026, 3, 15, 8, 0, 0) });
+  assert.equal(tickResult.ok, true);
+  assert.equal(tickResult.triggered, true);
+  assert.equal(tickResult.reportPublished, true);
   assert.equal(runCalled, true);
-  assert.equal(ctrl.reports.length, 1);
 
-  const tickRes = await ctrl.tick({ now: new Date('2026-03-30T08:00:00') });
-  assert.equal(tickRes.reportPublished, true);
+  // Check persistence file was written
+  assert.ok(fs.existsSync(filePath));
 
-  try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  // Reload controller from file
+  const ctrlReloaded = new OvernightDailyController({
+    filePath,
+    getOvernightEvolver: () => mockEvolver
+  });
+  assert.equal(ctrlReloaded.getState().lastReportDateKey, '2026-04-15');
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
 });

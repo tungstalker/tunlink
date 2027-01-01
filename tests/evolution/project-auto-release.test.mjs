@@ -166,3 +166,33 @@ test('autoReleaseMergedProject handles git push failure gracefully', async () =>
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('autoReleaseMergedProject handles bump script execution failure', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-auto-rel-'));
+  try {
+    fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ version: '1.0.0' }));
+    const scriptsDir = path.join(tmpDir, 'scripts');
+    fs.mkdirSync(scriptsDir);
+    fs.writeFileSync(path.join(scriptsDir, 'bump-version.mjs'), 'throw new Error("fail");');
+
+    const mockExec = (cwd, cmd, args) => {
+      if (cmd === 'git' && args[0] === 'rev-parse') return 'abc1234';
+      if (cmd === 'node' && args[0] === 'scripts/bump-version.mjs') {
+        throw new Error('bump failed script');
+      }
+      return '';
+    };
+
+    const res = await autoReleaseMergedProject({
+      projectPath: tmpDir,
+      pushRemote: '',
+      execFn: mockExec
+    });
+
+    assert.equal(res.ok, false);
+    assert.equal(res.rolledBack, true);
+    assert.equal(res.reason, 'BUMP_VERSION_FAILED');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
