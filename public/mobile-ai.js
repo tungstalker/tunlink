@@ -36,7 +36,9 @@
     lastCodeTexts: [],
     profiles: [],
     activeProfileSlug: 'default',
-    activeSwarmId: 'local'
+    activeSwarmId: 'local',
+    devSummary: null,
+    lastDevFetchAt: 0
   };
 
   const $ = (id) => document.getElementById(id);
@@ -665,8 +667,128 @@
     $('btn-jump-latest')?.classList.add('hidden');
   }
 
+  function formatUptimeShort(sec) {
+    const s = Math.max(0, Math.floor(Number(sec) || 0));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    if (h > 0) return `${h}g ${m}p`;
+    if (m > 0) return `${m}p`;
+    return `${s}s`;
+  }
+
+  function formatDurationShort(ms) {
+    const s = Math.max(0, Math.round((Number(ms) || 0) / 1000));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return m > 0 ? `${m}p${r}s` : `${s}s`;
+  }
+
+  async function loadDevSummary(force = false) {
+    const now = Date.now();
+    if (!force && state.devSummary && now - state.lastDevFetchAt < 5000) {
+      return;
+    }
+    state.lastDevFetchAt = now;
+    const res = await safeFetchJson('/api/tunlink-dev/summary');
+    if (res.ok && res.data) {
+      state.devSummary = res.data;
+      renderDevMonitor();
+    } else if (!state.devSummary) {
+      state.devSummary = { ok: false, running: false, error: res.data?.error || 'Không tải được dữ liệu' };
+      renderDevMonitor();
+    }
+  }
+
+  function renderDevMonitor() {
+    const el = $('ma-dev-monitor');
+    if (!el) return;
+    const d = state.devSummary;
+    if (!d) {
+      el.innerHTML = '<div class="ma-empty-note">Đang tải trạng thái TunLink-Dev...</div>';
+      return;
+    }
+    if (!d.running) {
+      el.innerHTML = `<div class="ma-dev-card ma-dev-offline">
+        <div class="ma-dev-top">
+          <span class="ma-dev-badge off">🔴 Đang tắt</span>
+          <span class="ma-dev-meta">${esc(d.error || 'Offline')}</span>
+        </div>
+      </div>`;
+      return;
+    }
+
+    const loopTxt = d.loopRunning ? 'Loop ON' : 'Loop OFF';
+    const upTxt = formatUptimeShort(d.uptimeSec);
+    const verTxt = d.targetVersion ? `→ v${d.targetVersion}` : '';
+    const stats = d.stats || { approved: 0, failed: 0, total: 0 };
+
+    const activeRuns = Array.isArray(d.activeRuns) ? d.activeRuns : [];
+    const activeWorkers = Array.isArray(d.activeWorkers) ? d.activeWorkers : [];
+    const runsHtml = activeRuns.length === 0
+      ? '<div class="ma-dev-empty">Không có task đang chạy.</div>'
+      : activeRuns.map((r) => {
+          const workers = activeWorkers.filter((w) => w.runId === r.id);
+          const wTxt = workers.length > 0
+            ? `<div class="ma-dev-workers">${workers.map((w) => `<span class="ma-dev-chip">${esc(w.nodeName || w.role)}${w.model ? ` • ${esc(w.model)}` : ''}</span>`).join('')}</div>`
+            : '';
+          const filesTxt = r.targetFiles?.length
+            ? `<div class="ma-dev-files">${esc(r.targetFiles.join(', '))}</div>`
+            : '';
+          return `<div class="ma-dev-item">
+            <div class="ma-dev-item-head">
+              <strong>Lane ${esc(r.lane ?? '-')} • ${esc(r.stage || 'running')}</strong>
+              <span class="ma-dev-time">R${esc(r.round ?? 0)}</span>
+            </div>
+            <div class="ma-dev-goal">${esc(r.goal || r.id)}</div>
+            ${filesTxt}${wTxt}
+          </div>`;
+        }).join('');
+
+    const nodes = Array.isArray(d.activeNodes) ? d.activeNodes : [];
+    const onlineNodes = nodes.filter((n) => n.online || n.busy);
+    const nodesHtml = onlineNodes.length === 0
+      ? '<div class="ma-dev-empty">Chưa có node hoạt động.</div>'
+      : `<div class="ma-dev-nodes">${onlineNodes.map((n) => {
+          const dot = n.busy ? '🟡' : '🟢';
+          const gpu = n.gpuUtilPercent !== null && n.gpuUtilPercent !== undefined ? ` • GPU ${n.gpuUtilPercent}%` : '';
+          return `<span class="ma-dev-node${n.busy ? ' busy' : ''}">${dot} <strong>${esc(n.nodeName)}</strong>${n.activeTaskCount ? ` (${n.activeTaskCount})` : ''}${n.activeModel ? ` • ${esc(n.activeModel)}` : ''}${esc(gpu)}</span>`;
+        }).join('')}</div>`;
+
+    const history = (Array.isArray(d.history) ? d.history : []).slice(0, 6);
+    const histHtml = history.length === 0
+      ? '<div class="ma-dev-empty">Chưa có lịch sử hoàn thành.</div>'
+      : history.map((h) => {
+          const ok = h.status === 'approved' || h.status === 'done' || h.status === 'ok';
+          const icon = ok ? '✅' : '❌';
+          const dur = h.durationMs ? formatDurationShort(h.durationMs) : '';
+          const meta = h.commit ? `#${h.commit}` : (h.changedFiles?.length ? h.changedFiles[0] : (h.error || h.status));
+          return `<div class="ma-dev-hist-row">
+            <span class="ma-dev-hist-icon">${icon}</span>
+            <div class="ma-dev-hist-body">
+              <div class="ma-dev-hist-goal">${esc(h.goal || h.id)}</div>
+              <div class="ma-dev-hist-meta">${esc(formatTime(h.finishedAt))}${dur ? ` • ${esc(dur)}` : ''} • ${esc(meta)}</div>
+            </div>
+          </div>`;
+        }).join('');
+
+    el.innerHTML = `<div class="ma-dev-card">
+      <div class="ma-dev-top">
+        <span class="ma-dev-badge on">🟢 Đang chạy</span>
+        <span class="ma-dev-meta">${esc(loopTxt)} • ${esc(upTxt)} ${esc(verTxt)}</span>
+      </div>
+      <div class="ma-dev-stats">✅ ${stats.approved} &nbsp;•&nbsp; ❌ ${stats.failed} &nbsp;•&nbsp; ${stats.total} lượt</div>
+      <div class="ma-dev-subhead">⚡ Đang làm (${activeRuns.length})</div>
+      ${runsHtml}
+      <div class="ma-dev-subhead">🖥️ Node hoạt động (${onlineNodes.length}/${nodes.length})</div>
+      ${nodesHtml}
+      <div class="ma-dev-subhead">📜 Lịch sử hoàn thành</div>
+      ${histHtml}
+    </div>`;
+  }
+
   /* Hub & Local AI Control View */
   function renderHubView(force = false) {
+    loadDevSummary(force);
     const st = state.chatState;
     if (!st) return;
     const fp = JSON.stringify({
@@ -1738,6 +1860,7 @@
     const openPair = () => openSheet('ma-pair-sheet');
     $('btn-drawer-pair')?.addEventListener('click', openPair);
     $('btn-quick-pair')?.addEventListener('click', openPair);
+    $('btn-dev-refresh')?.addEventListener('click', () => loadDevSummary(true));
     $('btn-pair-regen')?.addEventListener('click', () => loadPairInvite());
     $('btn-pair-copy')?.addEventListener('click', () => {
       const uri = $('ma-pair-uri')?.value || '';

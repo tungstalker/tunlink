@@ -47,6 +47,7 @@ import { handleProfileSettingsRoutes } from './profile-settings-routes.mjs';
 import { handleUnifiedProjectsRoutes, buildUnifiedProjectsList } from './unified-projects.mjs';
 import { handleImageMediaRoutes, resolveSourceImageBuffer } from './image-media-routes.mjs';
 import { FileBridgeOutbox, handleBridgeSyncRoutes } from './bridge-sync-routes.mjs';
+import { fetchTunLinkDevSummary, handleTunLinkDevSummaryRoute } from './tunlink-dev-summary.mjs';
 
 export {
   handleHelpRoutes,
@@ -78,7 +79,9 @@ export {
   handleImageMediaRoutes,
   resolveSourceImageBuffer,
   FileBridgeOutbox,
-  handleBridgeSyncRoutes
+  handleBridgeSyncRoutes,
+  fetchTunLinkDevSummary,
+  handleTunLinkDevSummaryRoute
 };
 
 export const MODULAR_ROUTE_HANDLERS = Object.freeze([
@@ -110,7 +113,8 @@ export const MODULAR_ROUTE_HANDLERS = Object.freeze([
   handleProfileSettingsRoutes,
   handleUnifiedProjectsRoutes,
   handleImageMediaRoutes,
-  handleBridgeSyncRoutes
+  handleBridgeSyncRoutes,
+  handleTunLinkDevSummaryRoute
 ]);
 
 /**

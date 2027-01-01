@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b1120" />
+  <title>TunLink-Dev • Mobile Status</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b1120;
+      --card: rgba(15, 23, 42, 0.9);
+      --card-2: rgba(30, 41, 59, 0.55);
+      --border: rgba(148, 163, 184, 0.18);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --dim: #64748b;
+      --accent: #38bdf8;
+      --ok: #4ade80;
+      --warn: #facc15;
+      --err: #f87171;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: env(safe-area-inset-top, 12px) 14px calc(env(safe-area-inset-bottom, 16px) + 18px);
+      background: radial-gradient(circle at top, #13203d 0%, var(--bg) 52%);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      min-height: 100vh;
+    }
+    .wrap { max-width: 640px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+    .topbar {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 6px 0;
+    }
+    .topbar h1 { font-size: 18px; margin: 0; display: flex; align-items: center; gap: 6px; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 7px 12px; border-radius: 10px;
+      border: 1px solid var(--border); background: var(--card);
+      color: var(--text); text-decoration: none; font-size: 13px; font-weight: 600; cursor: pointer;
+    }
+    .card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 14px; padding: 13px; display: flex; flex-direction: column; gap: 9px;
+    }
+    .card.offline { border-color: rgba(248, 113, 113, 0.45); }
+    .row-between { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .badge { padding: 4px 10px; border-radius: 999px; font-size: 12.5px; font-weight: 700; }
+    .badge.on { background: rgba(74, 222, 128, 0.16); color: var(--ok); }
+    .badge.off { background: rgba(248, 113, 113, 0.16); color: var(--err); }
+    .kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    .kpi { background: var(--card-2); border-radius: 10px; padding: 9px; text-align: center; }
+    .kpi strong { display: block; font-size: 17px; }
+    .kpi span { font-size: 11px; color: var(--muted); }
+    h2 { margin: 0; font-size: 13px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+    .item {
+      background: var(--card-2); border: 1px solid var(--border);
+      border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 5px;
+    }
+    .item-head { display: flex; justify-content: space-between; gap: 8px; font-size: 12.5px; color: var(--accent); font-weight: 700; }
+    .goal { font-size: 13px; line-height: 1.38; color: var(--text); }
+    .meta { font-size: 11.5px; color: var(--muted); word-break: break-word; }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .chip {
+      font-size: 11.5px; padding: 4px 9px; border-radius: 999px;
+      background: rgba(15, 23, 42, 0.85); border: 1px solid var(--border); color: var(--text);
+    }
+    .chip.busy { border-color: rgba(250, 204, 21, 0.45); background: rgba(250, 204, 21, 0.1); }
+    .chip.offline { opacity: 0.5; }
+    .hist { display: flex; gap: 9px; align-items: flex-start; padding: 8px 9px; border-radius: 10px; background: var(--card-2); }
+    .hist-body { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+    .hist-goal { font-size: 12.5px; color: var(--text); }
+    .empty { font-size: 12.5px; color: var(--dim); }
+    .foot { text-align: center; font-size: 11px; color: var(--dim); padding-top: 4px; }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <header class="topbar">
+      <a class="btn" href="/mobile-ai">← Mobile AI</a>
+      <h1>🧬 TunLink-Dev</h1>
+      <button type="button" id="btn-refresh" class="btn">↻ Làm mới</button>
+    </header>
+
+    <section id="sec-status" class="card"><div class="empty">Đang tải...</div></section>
+    <section id="sec-tasks" class="card"><h2>⚡ Task đang làm</h2><div class="empty">Đang tải...</div></section>
+    <section id="sec-nodes" class="card"><h2>🖥️ Node hoạt động</h2><div class="empty">Đang tải...</div></section>
+    <section id="sec-history" class="card"><h2>📜 Lịch sử hoàn thành</h2><div class="empty">Đang tải...</div></section>
+    <div id="updated-at" class="foot"></div>
+  </main>
+
+  <script>
+    (() => {
+      const $ = (id) => document.getElementById(id);
+      const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+      const fmtTime = (iso) => {
+        if (!iso) return '';
+        const d = new Date(iso);
+        return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
+      };
+      const fmtUptime = (sec) => {
+        const s = Math.max(0, Math.floor(Number(sec) || 0));
+        const h = Math.floor(s / 3600);
+        const m = Math.floor((s % 3600) / 60);
+        return h > 0 ? `${h}g ${m}p` : (m > 0 ? `${m}p` : `${s}s`);
+      };
+      const fmtDur = (ms) => {
+        const s = Math.max(0, Math.round((Number(ms) || 0) / 1000));
+        const m = Math.floor(s / 60);
+        return m > 0 ? `${m}p${s % 60}s` : `${s}s`;
+      };
+
+      function render(d) {
+        const stEl = $('sec-status');
+        const tasksEl = $('sec-tasks');
+        const nodesEl = $('sec-nodes');
+        const histEl = $('sec-history');
+
+        if (!d || !d.running) {
+          stEl.className = 'card offline';
+          stEl.innerHTML = `<div class="row-between"><span class="badge off">🔴 Đang tắt</span><span class="meta">${esc(d?.error || 'Offline')}</span></div>`;
+          tasksEl.innerHTML = '<h2>⚡ Task đang làm</h2><div class="empty">Không có dữ liệu.</div>';
+          nodesEl.innerHTML = '<h2>🖥️ Node hoạt động</h2><div class="empty">Không có dữ liệu.</div>';
+          histEl.innerHTML = '<h2>📜 Lịch sử hoàn thành</h2><div class="empty">Không có dữ liệu.</div>';
+          return;
+        }
+
+        const stats = d.stats || { approved: 0, failed: 0, total: 0 };
+        stEl.className = 'card';
+        stEl.innerHTML = `
+          <div class="row-between">
+            <span class="badge on">🟢 Đang hoạt động</span>
+            <span class="meta">${d.loopRunning ? 'Loop ON' : 'Loop OFF'} • ${fmtUptime(d.uptimeSec)}${d.targetVersion ? ` • → v${esc(d.targetVersion)}` : ''}</span>
+          </div>
+          <div class="kpis">
+            <div class="kpi"><strong>${stats.approved}</strong><span>✅ Thành công</span></div>
+            <div class="kpi"><strong>${stats.failed}</strong><span>❌ Lỗi</span></div>
+            <div class="kpi"><strong>${stats.total}</strong><span>Tổng lượt</span></div>
+          </div>`;
+
+        const runs = Array.isArray(d.activeRuns) ? d.activeRuns : [];
+        const workers = Array.isArray(d.activeWorkers) ? d.activeWorkers : [];
+        tasksEl.innerHTML = `<h2>⚡ Task đang làm (${runs.length})</h2>` + (runs.length === 0
+          ? '<div class="empty">Không có task nào đang chạy.</div>'
+          : runs.map((r) => {
+              const ws = workers.filter((w) => w.runId === r.id);
+              const wHtml = ws.length ? `<div class="chips">${ws.map((w) => `<span class="chip">${esc(w.nodeName || w.role)}${w.model ? ` • ${esc(w.model)}` : ''}</span>`).join('')}</div>` : '';
+              const fHtml = r.targetFiles?.length ? `<div class="meta">📄 ${esc(r.targetFiles.join(', '))}</div>` : '';
+              return `<div class="item">
+                <div class="item-head"><span>Lane ${esc(r.lane ?? '-')} • ${esc(r.stage || 'running')}</span><span class="meta">R${esc(r.round ?? 0)}</span></div>
+                <div class="goal">${esc(r.goal || r.id)}</div>
+                ${fHtml}${wHtml}
+              </div>`;
+            }).join(''));
+
+        const nodes = Array.isArray(d.activeNodes) ? d.activeNodes : [];
+        const onlineCount = nodes.filter((n) => n.online || n.busy).length;
+        nodesEl.innerHTML = `<h2>🖥️ Node hoạt động (${onlineCount}/${nodes.length})</h2>` + (nodes.length === 0
+          ? '<div class="empty">Chưa có node nào.</div>'
+          : `<div class="chips">${nodes.map((n) => {
+              const icon = n.busy ? '🟡' : (n.online ? '🟢' : '⚪');
+              const cls = n.busy ? 'chip busy' : (n.online ? 'chip' : 'chip offline');
+              const gpu = n.gpuUtilPercent !== null && n.gpuUtilPercent !== undefined ? ` • GPU ${n.gpuUtilPercent}%` : '';
+              return `<span class="${cls}">${icon} <strong>${esc(n.nodeName)}</strong>${n.activeTaskCount ? ` (${n.activeTaskCount})` : ''}${n.activeModel ? ` • ${esc(n.activeModel)}` : ''}${esc(gpu)}</span>`;
+            }).join('')}</div>`);
+
+        const history = Array.isArray(d.history) ? d.history : [];
+        histEl.innerHTML = `<h2>📜 Lịch sử hoàn thành (${history.length})</h2>` + (history.length === 0
+          ? '<div class="empty">Chưa có lịch sử.</div>'
+          : history.map((h) => {
+              const ok = h.status === 'approved' || h.status === 'done' || h.status === 'ok';
+              const meta = [fmtTime(h.finishedAt), h.durationMs ? fmtDur(h.durationMs) : '', h.commit ? `#${h.commit}` : '', (h.changedFiles || []).join(', ') || h.error || h.status].filter(Boolean).join(' • ');
+              return `<div class="hist">
+                <span>${ok ? '✅' : '❌'}</span>
+                <div class="hist-body">
+                  <div class="hist-goal">${esc(h.goal || h.id)}</div>
+                  <div class="meta">${esc(meta)}</div>
+                </div>
+              </div>`;
+            }).join(''));
+
+        $('updated-at').textContent = `Cập nhật lúc ${fmtTime(d.updatedAt)} • tự làm mới mỗi 5s`;
+      }
+
+      async function load() {
+        try {
+          const res = await fetch('/api/tunlink-dev/summary', { credentials: 'include' });
+          if (res.status === 401) {
+            window.location.href = '/';
+            return;
+          }
+          const data = await res.json();
+          render(data);
+        } catch (err) {
+          render({ running: false, error: err?.message || 'Lỗi kết nối' });
+        }
+      }
+
+      $('btn-refresh').addEventListener('click', load);
+      load();
+      setInterval(() => { if (!document.hidden) load(); }, 5000);
+    })();
+  </script>
+</body>
+</html>
