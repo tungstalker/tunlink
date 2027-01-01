@@ -45,6 +45,43 @@ test('validateAndNormalizeHuggingFacePullRef - successful tag validation', async
   assert.equal(res.repoId, 'owner/repo');
 });
 
+test('validateAndNormalizeHuggingFacePullRef - no valid tags found', async () => {
+  const mockFetch = async (url) => {
+    if (url.includes('/tree/main')) {
+      return {
+        ok: true,
+        json: async () => [{ path: 'model-Q4_K_M.gguf', size: 1024 }]
+      };
+    }
+    return { ok: false };
+  };
+  const res = await validateAndNormalizeHuggingFacePullRef('owner/repo', { fetchImpl: mockFetch });
+  assert.equal(res.ok, false);
+  assert.match(res.reason, /không hỗ trợ kéo trực tiếp|manifest/);
+});
+
+test('validateAndNormalizeHuggingFacePullRef - auto picks valid tag', async () => {
+  const mockFetch = async (url) => {
+    if (url.includes('/tree/main')) {
+      return {
+        ok: true,
+        json: async () => [
+          { path: 'model-Q4_K_M.gguf', size: 1024 },
+          { path: 'model-Q3_K_S.gguf', size: 512 }
+        ]
+      };
+    }
+    if (url.includes('/manifests/Q4_K_M')) {
+      return { ok: true };
+    }
+    return { ok: false };
+  };
+  const res = await validateAndNormalizeHuggingFacePullRef('owner/repo', { fetchImpl: mockFetch });
+  assert.equal(res.ok, true);
+  assert.equal(res.tag, 'Q4_K_M');
+  assert.equal(res.autoPicked, true);
+});
+
 test('searchHuggingFaceGgufModels - empty query', async () => {
   const res = await searchHuggingFaceGgufModels('');
   assert.equal(res.ok, false);

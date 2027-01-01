@@ -150,7 +150,56 @@ async function main() {
     'Content-Type': 'application/json',
     ...(cfg.token ? { Authorization: `Bearer ${cfg.token}` } : {})
   };
-  let status = { registered: false, lastSyncAt: null, jobsCompleted: 0, error: '' };
+  const HEAL_COOLDOWN = 60000;
+  const lastHealEmitted = new Map();
+  const signalBuffer = [];
+  let status = {
+    registered: false,
+    lastSyncAt: null,
+    jobsCompleted: 0,
+    error: '',
+    metrics: { p50: 0, p95: 0, errorRate: 0, count: 0 }
+  };
+
+  const normalizeSignal = (raw) => {
+    const s = typeof raw === 'string' ? { message: raw } : (raw || {});
+    const latencyMs = Number(s.latencyMs || s.duration || 0);
+    return {
+      source: String(s.source || s.app || 'bridge'),
+      code: String(s.code || (s.ok === false ? 'ERR_GENERIC' : 'OK')),
+      latencyMs: isFinite(latencyMs) ? latencyMs : 0,
+      errorRate: s.ok === false ? 1 : 0,
+      ts: Date.now(),
+      count: 1
+    };
+  };
+
+  const computeMetricsSummary = (signals) => {
+    if (!signals.length) return { p50: 0, p95: 0, errorRate: 0, count: 0 };
+    const latencies = signals.map(s => s.latencyMs).sort((a, b) => a - b);
+    const errors = signals.filter(s => s.errorRate > 0).length;
+    const getP = (p) => latencies[Math.min(latencies.length - 1, Math.floor(p * latencies.length))] || 0;
+    return {
+      p50: getP(0.5),
+      p95: getP(0.95),
+      errorRate: Number((errors / signals.length).toFixed(4)),
+      count: signals.length
+    };
+  };
+
+  const triggerHeal = async (signal) => {
+    if (signal.errorRate === 0) return;
+    const key = `${signal.source}:${signal.code}`;
+    const now = Date.now();
+    if (now - (lastHealEmitted.get(key) || 0) < HEAL_COOLDOWN) return;
+    lastHealEmitted.set(key, now);
+    try {
+      await fetch(`${cfg.hub}${basePrefix}/heal`, {
+        method: 'POST', headers, body: JSON.stringify({ signal, bridgeId: cfg.id }),
+        signal: AbortSignal.timeout(3000)
+      });
+    } catch {}
+  };
 
   const server = http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -238,13 +287,20 @@ async function main() {
       const data = await res.json().catch(() => ({}));
       const jobs = Array.isArray(data?.jobs) ? data.jobs : [];
       for (const job of jobs) {
+        const start = Date.now();
         let result;
         try {
           result = await runBridgeAdapter(job);
           status.jobsCompleted += 1;
         } catch (err) {
-          result = { ok: false, error: err?.message || 'Bridge job error' };
+          result = { ok: false, error: err?.message || 'Bridge job error', code: 'ERR_ADAPTER' };
         }
+        const signal = normalizeSignal({ ...result, latencyMs: Date.now() - start, source: job.app });
+        signalBuffer.push(signal);
+        if (signalBuffer.length > 100) signalBuffer.shift();
+        status.metrics = computeMetricsSummary(signalBuffer);
+        if (!result.ok) await triggerHeal(signal);
+
         await fetch(`${cfg.hub}${basePrefix}/${encodeURIComponent(cfg.id)}/jobs/${encodeURIComponent(job.id)}/result`, {
           method: 'POST',
           headers,
