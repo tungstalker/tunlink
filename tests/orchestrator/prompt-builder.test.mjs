@@ -164,3 +164,14 @@ test('buildWorklogIncidentPromptBlock returns empty for missing or empty worklog
   assert.strictEqual(buildWorklogIncidentPromptBlock(null), '');
   assert.strictEqual(buildWorklogIncidentPromptBlock({}), '');
 });
+
+test('smartProjectResolver and capability edge cases in prompt builder helpers', () => {
+  assert.strictEqual(typeof estimateTextTokens(12345), 'number');
+  assert.strictEqual(estimateTextTokens(''), 0);
+  
+  const extractedFeedback = extractFeedbackTagsFromReply('[tunlink-feedback]{"title":"T","body":"B"}[/tunlink-feedback]');
+  assert.strictEqual(extractedFeedback.length, 1);
+  
+  const feedbackMalformed = extractFeedbackTagsFromReply('[tunlink-feedback]malformed json[/tunlink-feedback]');
+  assert.strictEqual(feedbackMalformed.length, 0);
+});

@@ -160,3 +160,56 @@ test('handleOrchestratorRoutingRoutes - handles invalid profile ID formats', asy
   assert.equal(dataSent.ok, false);
   assert.match(dataSent.message, /Invalid profile ID format/);
 });
+
+test('handleOrchestratorRoutingRoutes - POST request with profile sessions client session active profile', async () => {
+  const req = { method: 'POST', headers: { 'x-tunlink-memory-profile': '' } };
+  const res = {};
+  let statusSent, dataSent;
+  const store = {
+    updateConfig: (patch) => ({ ok: true, config: patch })
+  };
+  const profileSessions = {
+    extractClientIdFromRequest: () => 'client-123',
+    getClientSession: (id) => id === 'client-123' ? { activeProfile: 'session-prof' } : null
+  };
+  const ctx = {
+    phase: 'auth',
+    pathname: '/api/routing/orchestrator',
+    orchestratorBrainStore: store,
+    profileSessions,
+    readJsonBody: async () => ({ mode: 'adaptive' }),
+    sendJson: (r, status, data) => {
+      statusSent = status;
+      dataSent = data;
+    }
+  };
+  const handled = await handleOrchestratorRoutingRoutes(req, res, ctx);
+  assert.equal(handled, true);
+  assert.equal(statusSent, 200);
+  assert.equal(dataSent.ok, true);
+  assert.equal(dataSent.profile_id, 'session-prof');
+});
+
+test('handleOrchestratorRoutingRoutes - settingsStore update failure returns correct status', async () => {
+  const req = { method: 'PATCH' };
+  const res = {};
+  let statusSent, dataSent;
+  const settingsStore = {
+    updateSettings: () => ({ ok: false, statusCode: 422, error: 'Unprocessable settings' })
+  };
+  const ctx = {
+    phase: 'auth',
+    pathname: '/api/routing/orchestrator',
+    profileSettingsStore: settingsStore,
+    readJsonBody: async () => ({ mode: 'cost_minimized' }),
+    sendJson: (r, status, data) => {
+      statusSent = status;
+      dataSent = data;
+    }
+  };
+  const handled = await handleOrchestratorRoutingRoutes(req, res, ctx);
+  assert.equal(handled, true);
+  assert.equal(statusSent, 422);
+  assert.equal(dataSent.ok, false);
+  assert.equal(dataSent.error, 'Unprocessable settings');
+});

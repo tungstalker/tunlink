@@ -74,3 +74,15 @@ test('evaluateChangedFilesPolicy handles various actor policies and changed file
   assert.equal(l3Policy.decision, 'AUTO_PROMOTE');
   assert.equal(l3Policy.tier, 3);
 });
+
+test('evaluateChangedFilesPolicy edge cases with non-array inputs and empty lists', () => {
+  const emptyInput = evaluateChangedFilesPolicy(null, { actor: 'local-ai' });
+  assert.equal(emptyInput.allowed, true);
+  assert.equal(emptyInput.decision, 'AUTO_PROMOTE');
+  assert.equal(emptyInput.tier, 3);
+
+  const nonArrayInput = evaluateChangedFilesPolicy('some/path.md', { actor: 'local-ai' });
+  assert.equal(nonArrayInput.allowed, true);
+  assert.equal(nonArrayInput.decision, 'AUTO_PROMOTE');
+  assert.equal(nonArrayInput.tier, 3);
+});
