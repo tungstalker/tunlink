@@ -233,3 +233,46 @@ test('autoReleaseMergedProject handles git commit failure when staging package.j
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('validateAutoReleaseSafety allows normal files', () => {
+  const res = validateAutoReleaseSafety(['src/index.mjs', 'public/app.js']);
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.blockedFiles, []);
+});
+
+test('validateAutoReleaseSafety blocks layer 1 and sensitive paths', () => {
+  const res = validateAutoReleaseSafety(['src/auth.mjs', 'data/users.json', '.env', 'secret.key']);
+  assert.equal(res.ok, false);
+  assert.ok(res.blockedFiles.includes('src/auth.mjs'));
+  assert.ok(res.blockedFiles.includes('data/users.json'));
+  assert.ok(res.blockedFiles.includes('.env'));
+  assert.ok(res.blockedFiles.includes('secret.key'));
+});
+
+test('autoReleaseMergedProject skips when projectPath is missing or invalid', async () => {
+  const res1 = await autoReleaseMergedProject({ projectPath: '' });
+  assert.equal(res1.ok, false);
+  assert.equal(res1.skipped, true);
+  assert.equal(res1.reason, 'PROJECT_PATH_MISSING');
+
+  const res2 = await autoReleaseMergedProject({ projectPath: '/non/existent/path/xyz' });
+  assert.equal(res2.ok, false);
+  assert.equal(res2.skipped, true);
+  assert.equal(res2.reason, 'PROJECT_PATH_MISSING');
+});
+
+test('autoReleaseMergedProject blocks on unsafe changedFiles in proposal', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(process.cwd(), 'tests', 'tmp-autorelease-'));
+  try {
+    const res = await autoReleaseMergedProject({
+      projectPath: tmpDir,
+      proposal: { changedFiles: ['src/auth.mjs'] }
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.skipped, true);
+    assert.equal(res.reason, 'PROTECTED_OR_FORBIDDEN_FILE');
+    assert.deepEqual(res.blockedFiles, ['src/auth.mjs']);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

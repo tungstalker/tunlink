@@ -169,13 +169,18 @@ export function isLocalCapableRosterNode(r) {
 
 export function isCliOrShellFailoverEligible(engine, workerRes) {
   const eng = String(engine || '').trim().toLowerCase();
-  if (!eng || eng === 'local-ai' || eng === 'splash' || eng === 'omlx' || eng === 'lmstudio' || eng === 'strata' || eng === 'basalt' || eng === 'magnitude' || eng === 'unsloth' || eng === 'gpt4all') return false;
   const out = String(workerRes?.output || '') + ' ' + String(workerRes?.error || '');
+  const isHealthMonitorFail = /HEALTH_MONITOR_FAIL/i.test(out);
+  if (isHealthMonitorFail) {
+    if (eng === 'local-ai') return false;
+    return true;
+  }
+  if (!eng || eng === 'local-ai' || eng === 'splash' || eng === 'omlx' || eng === 'lmstudio' || eng === 'strata' || eng === 'basalt' || eng === 'magnitude' || eng === 'unsloth' || eng === 'gpt4all') return false;
   if (isThirdPartyAuthError(out)) return true;
   if (workerRes?.peerNotFound === true || /peer_not_found|node not found|offline peer|unreachable node/i.test(out)) {
-  console.error('Peer not found:', workerRes?.peerNotFound, out);
-  return true;
-}
+    console.error('Peer not found:', workerRes?.peerNotFound, out);
+    return true;
+  }
   if (!FAILOVER_ELIGIBLE_ENGINES.has(eng)) return false;
   if (workerRes?.ok === false || workerRes?.quotaExhausted === true) return true;
   const rawOut = String(workerRes?.output || '');
