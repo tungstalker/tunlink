@@ -142,3 +142,64 @@ test('collectNodeExternalModelsAndEngines and filterSwarmMachinesForExternalApi'
   assert.ok(filtered.some((n) => n.nodeId === 'node-swarm'));
   assert.ok(filtered.some((n) => n.nodeId === 'node-hub'));
 });
+
+test('ExternalApiAntiBanPacer - exponential backoff and reset', () => {
+  let now = 5000000;
+  const pacer = new ExternalApiAntiBanPacer({
+    baseCooldownMs: 1000,
+    maxCooldownMs: 10000,
+    nowFn: () => now
+  });
+  const keyId = 'test-key-backoff';
+  const first = pacer.recordRateLimit(keyId, { now });
+  assert.equal(first.strikes, 1);
+  assert.equal(first.backoffMs, 1000);
+  assert.equal(first.cooldownUntil, now + 1000);
+
+  const second = pacer.recordRateLimit(keyId, { now: now + 100 });
+  assert.equal(second.strikes, 2);
+  assert.equal(second.backoffMs, 2000);
+  assert.equal(second.cooldownUntil, now + 100 + 2000);
+
+  const third = pacer.recordRateLimit(keyId, { now: now + 200 });
+  assert.equal(third.strikes, 3);
+  assert.equal(third.backoffMs, 4000);
+
+  pacer.recordSuccess(keyId);
+  const resetGate = pacer.canDispatch(keyId, 'default', { now: now + 300 });
+  assert.equal(resetGate.ok, true);
+  assert.equal(resetGate.reason, 'OK');
+});
+
+test('ExternalApiAntiBanPacer - high concurrency account rotation', () => {
+  let now = 6000000;
+  const pacer = new ExternalApiAntiBanPacer({
+    limits: { default: { minSpacingMs: 0, maxPerMin: 1000 } },
+    nowFn: () => now
+  });
+  const accounts = Array.from({ length: 100 }, (_, i) => ({ id: `acc-${i}`, provider: 'default', enabled: true }));
+  for (let i = 0; i < 50; i++) {
+    pacer.recordDispatch(accounts[i].id, 'default', { now });
+  }
+  const picked = pacer.pickNextHealthyAccount(accounts, { now });
+  assert.equal(picked.account.id, 'acc-50');
+  assert.equal(picked.reason, 'OK');
+});
+
+test('ExternalApiAntiBanPacer - all accounts rate limited returns best wait', () => {
+  let now = 7000000;
+  const pacer = new ExternalApiAntiBanPacer({
+    limits: { default: { minSpacingMs: 0, maxPerMin: 1 } },
+    nowFn: () => now
+  });
+  const accounts = [
+    { id: 'rl-1', provider: 'default', enabled: true },
+    { id: 'rl-2', provider: 'default', enabled: true },
+    { id: 'rl-3', provider: 'default', enabled: true }
+  ];
+  for (const acc of accounts) pacer.recordDispatch(acc.id, 'default', { now });
+  const picked = pacer.pickNextHealthyAccount(accounts, { now });
+  assert.equal(picked.account, null);
+  assert.equal(picked.reason, 'ALL_PACED_OR_COOLDOWN');
+  assert.equal(picked.waitMs, 60000);
+});
