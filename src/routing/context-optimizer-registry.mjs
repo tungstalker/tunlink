@@ -231,6 +231,7 @@ export class ContextOptimizerRegistry {
   }
 
   has(id) {
+    if (id === undefined || id === null) return false;
     const clean = normalizeOptimizerProviderId(id, '');
     return clean ? this._adapters.has(clean) : false;
   }

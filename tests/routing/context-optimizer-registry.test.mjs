@@ -89,15 +89,15 @@ test('ContextOptimizerRegistry has built-in rem-graph and none adapters', () => 
   assert.equal(reg.has('nonexistent'), false);
 });
 
-test('ContextOptimizerRegistry get() throws on unknown provider', () => {
+test('ContextOptimizerRegistry get() returns null for unknown provider', () => {
   const reg = new ContextOptimizerRegistry([], { probeRemGraphFn: () => ({ available: false }) });
-  assert.throws(() => reg.get('non-existent-optimizer-id-999'), /Unknown context optimizer provider/);
+  assert.equal(reg.get('non-existent-optimizer-id-999'), null);
 });
 
-test('ContextOptimizerRegistry get() throws on null/undefined id', () => {
+test('ContextOptimizerRegistry get() returns null for null/undefined id', () => {
   const reg = new ContextOptimizerRegistry([], { probeRemGraphFn: () => ({ available: false }) });
-  assert.throws(() => reg.get(null), /requires a valid provider/);
-  assert.throws(() => reg.get(undefined), /requires a valid provider/);
+  assert.equal(reg.get(null), null);
+  assert.equal(reg.get(undefined), null);
 });
 
 test('ContextOptimizerRegistry register() rejects non-object adapter', () => {

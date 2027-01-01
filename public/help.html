@@ -96,7 +96,7 @@
         }
       }
 
-      // Harden form submission wiring and button states
+      // Harden form submission wiring, button states, and help tab listeners
       document.addEventListener('submit', (e) => {
         const form = e.target;
         if (form && (form.id === 'hp-arch-auth-form' || form.matches('.hp-submit-form'))) {
@@ -116,6 +116,30 @@
           }
         }
       });
+
+      // Wire up tab toggle listeners for pending / done help requests
+      document.addEventListener('click', (e) => {
+        const tabBtn = e.target.closest('[data-hp-tab]');
+        if (!tabBtn) return;
+        const targetTab = tabBtn.getAttribute('data-hp-tab');
+        document.querySelectorAll('.hp-tab').forEach(b => {
+          b.classList.remove('active');
+          b.setAttribute('aria-selected', 'false');
+        });
+        tabBtn.classList.add('active');
+        tabBtn.setAttribute('aria-selected', 'true');
+        if (window.switchHelpTab) {
+          window.switchHelpTab(targetTab);
+        }
+      });
+
+      const cancelAuthBtn = document.getElementById('hp-btn-cancel-auth');
+      if (cancelAuthBtn) {
+        cancelAuthBtn.addEventListener('click', () => {
+          const modal = document.getElementById('hp-arch-auth-modal');
+          if (modal) modal.classList.add('hidden');
+        });
+      }
     });
   </script>
 </body>
