@@ -119,6 +119,34 @@ export function normalizeTopologyEdge(
   flow,
   { orchestratorNodeId = '', nowMs = Date.now(), graceMs = TOPOLOGY_EDGE_GRACE_MS, ttlMs = TOPOLOGY_EDGE_ACTIVE_TTL_MS } = {}
 ) {
+  if (flow && (flow.status === 'peer_not_found' || flow.error === 'peer_not_found')) {
+    const f = flow;
+    const orchId = String(orchestratorNodeId || '').trim();
+    const source_id = String(f.source_id || f.fromNodeId || orchId || 'orchestrator').trim();
+    const target_id = String(f.target_id || f.toNodeId || 'worker').trim();
+    return {
+      id: String(f.id || `${source_id}->${target_id}:${f.task_id || 'peer_not_found'}`),
+      source_id,
+      target_id,
+      fromNodeName: String(f.fromNodeName || source_id),
+      toNodeName: String(f.toNodeName || target_id),
+      direction: 'outbound',
+      task_id: String(f.task_id || ''),
+      task_label: String(f.taskLabel || f.task_label || 'Peer Not Found'),
+      taskLabel: String(f.taskLabel || f.task_label || 'Peer Not Found'),
+      source_type: 'probe',
+      sourceType: 'probe',
+      engine: '',
+      model_id: '',
+      model: '',
+      started_at: '',
+      startedAt: '',
+      elapsed_ms: 0,
+      tok_per_sec: null,
+      status: 'error',
+      active: false
+    };
+  }
   const f = flow && typeof flow === 'object' ? flow : {};
   const orchId = String(orchestratorNodeId || '').trim();
   const source_id = String(f.source_id || f.fromNodeId || orchId || 'orchestrator').trim();

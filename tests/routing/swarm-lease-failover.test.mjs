@@ -78,3 +78,15 @@ test('TabStateIsolator basic functions', () => {
   isolator.close();
   assert.strictEqual(isolator.closed, true);
 });
+
+test('SwarmLeaseFailover handles unknown member probe error and HEALTH_MONITOR_FAIL gracefully', async () => {
+  const failover = new SwarmLeaseFailover({ maxRetries: 1, backoffBaseMs: 10 });
+  failover.addMember({ id: 'm1', host: 'localhost' });
+  const res = await failover.healthCheck('m1', async () => {
+    throw new Error('HEALTH_MONITOR_FAIL');
+  });
+  assert.strictEqual(res.ok, false);
+  assert.strictEqual(res.memberId, 'm1');
+  assert.strictEqual(res.error, 'HEALTH_MONITOR_FAIL');
+  assert.strictEqual(failover.members[0].healthy, false);
+});
