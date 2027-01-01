@@ -112,3 +112,19 @@ test('buildAuthOtpPromptBlock and buildWorklogIncidentPromptBlock handle empty o
   const emptyWorklogBlock = buildWorklogIncidentPromptBlock({ list: () => [] });
   assert.strictEqual(emptyWorklogBlock, '');
 });
+
+test('buildGuideContextForAiPrompt handles missing guide file and custom guide path', () => {
+  const nonExistent = buildGuideContextForAiPrompt('cách cài đặt ollama', { guidePath: 'nonexistent-path-abc.md' });
+  assert.strictEqual(typeof nonExistent, 'string');
+
+  const emptyInst = buildGuideContextForAiPrompt('');
+  assert.strictEqual(emptyInst, '');
+});
+
+extractFeedbackTagsFromReply
+test('extractFeedbackTagsFromReply and others handle malformed JSON and limit items', () => {
+  const badJson = 'Here [tunlink-feedback]{invalid json}[/tunlink-feedback] and [read-otp]{invalid json}[/read-otp] and [phone-verify]{invalid json}[/phone-verify]';
+  assert.deepStrictEqual(extractFeedbackTagsFromReply(badJson), []);
+  assert.deepStrictEqual(extractOtpRequestsFromReply(badJson), []);
+  assert.deepStrictEqual(extractPhoneVerifyRequestsFromReply(badJson), []);
+});

@@ -3,6 +3,24 @@
  * Endpoints: GET/PATCH /api/routing/orchestrator
  */
 
+function normalizeRouteError(err, fallbackStatus = 400) {
+  const status = Number(err?.status || fallbackStatus);
+  const message = String(err?.message || 'Bad Request').replace(/\/.+?\//g, '[path]').trim();
+  return { ok: false, code: err?.code || 'INVALID_INPUT', message, status };
+}
+
+function validateProfileId(rawId) {
+  if (rawId === undefined || rawId === null || rawId === '') return 'default';
+  if (typeof rawId !== 'string') {
+    throw Object.assign(new Error('Profile ID must be a string'), { status: 400, code: 'INVALID_PROFILE_ID' });
+  }
+  const trimmed = rawId.trim();
+  if (!trimmed || trimmed.length > 64 || /[^a-zA-Z0-9_\-]/.test(trimmed)) {
+    throw Object.assign(new Error('Invalid profile ID format'), { status: 400, code: 'INVALID_PROFILE_ID' });
+  }
+  return trimmed.toLowerCase();
+}
+
 function resolveProfileId(req, url, body = {}, profileSessions = null) {
   const raw = body?.profile_id
     || body?.profile
@@ -10,12 +28,14 @@ function resolveProfileId(req, url, body = {}, profileSessions = null) {
     || url?.searchParams?.get('profile_id')
     || req?.headers?.['x-tunlink-memory-profile']
     || '';
-  if (String(raw || '').trim()) return String(raw).trim().toLowerCase();
+  if (String(raw || '').trim()) return validateProfileId(String(raw));
   try {
     const clientId = profileSessions?.extractClientIdFromRequest?.(req) || '';
     const cs = clientId ? profileSessions?.getClientSession?.(clientId) : null;
-    if (cs?.activeProfile) return String(cs.activeProfile).trim().toLowerCase();
-  } catch {}
+    if (cs?.activeProfile) return validateProfileId(String(cs.activeProfile));
+  } catch (err) {
+    if (err?.status === 400) throw err;
+  }
   return 'default';
 }
 
@@ -33,8 +53,15 @@ export async function handleOrchestratorRoutingRoutes(req, res, ctx = {}) {
   }
 
   if (req.method === 'GET') {
+    let profileId;
+    try {
+      profileId = resolveProfileId(req, ctx.url, {}, ctx.profileSessions);
+    } catch (err) {
+      const norm = normalizeRouteError(err);
+      sendJson(res, norm.status, norm);
+      return true;
+    }
     const taskType = String(ctx.url?.searchParams?.get('taskType') || 'general').trim();
-    const profileId = resolveProfileId(req, ctx.url, {}, ctx.profileSessions);
     const state = typeof ctx.resolveOrchestratorBrainState === 'function'
       ? await ctx.resolveOrchestratorBrainState(null, taskType, profileId)
       : {
@@ -51,14 +78,22 @@ export async function handleOrchestratorRoutingRoutes(req, res, ctx = {}) {
     try {
       body = await ctx.readJsonBody(req);
     } catch (err) {
-      sendJson(res, 400, { ok: false, error: 'Invalid JSON request body', message: String(err?.message || 'parse error') });
+      const norm = normalizeRouteError(new Error('Invalid JSON request body: ' + (err?.message || 'parse error')));
+      sendJson(res, 400, { ok: false, code: 'INVALID_JSON', message: norm.message });
       return true;
     }
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
-      sendJson(res, 400, { ok: false, error: 'Request body must be a JSON object' });
+      sendJson(res, 400, { ok: false, code: 'INVALID_BODY', message: 'Request body must be a JSON object' });
       return true;
     }
-    const profileId = resolveProfileId(req, ctx.url, body, ctx.profileSessions);
+    let profileId;
+    try {
+      profileId = resolveProfileId(req, ctx.url, body, ctx.profileSessions);
+    } catch (err) {
+      const norm = normalizeRouteError(err);
+      sendJson(res, norm.status, norm);
+      return true;
+    }
     const brainPatch = { ...(body || {}) };
     delete brainPatch.profile_id;
     delete brainPatch.profile;

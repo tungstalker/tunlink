@@ -73,7 +73,10 @@
       const statusDot = document.getElementById('hp-status-dot');
       const statusText = document.getElementById('hp-status-text');
       const errBanner = document.getElementById('hp-inline-error');
-      
+      const successBanner = document.getElementById('hp-inline-success');
+      const toast = document.getElementById('hp-toast');
+
+      // Existing metrics fetch logic...
       try {
         const res = await fetch('/api/metrics');
         if (!res.ok) throw new Error('Không thể tải metrics: ' + res.status);
@@ -133,6 +136,14 @@
         }
       });
 
+      // Add listener for refresh button
+      const refreshBtn = document.getElementById('btn-hp-refresh');
+      if (refreshBtn) {
+        refreshBtn.addEventListener('click', () => {
+          if (window.loadHelpRequests) window.loadHelpRequests();
+        });
+      }
+
       const cancelAuthBtn = document.getElementById('hp-btn-cancel-auth');
       if (cancelAuthBtn) {
         cancelAuthBtn.addEventListener('click', () => {
@@ -144,3 +155,35 @@
   </script>
 </body>
 </html>
+      // Add listener for auth form submission
+      const authForm = document.getElementById('hp-arch-auth-form');
+      if (authForm) {
+        authForm.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const password = document.getElementById('hp-inp-swarm-password').value;
+          const ttl = document.getElementById('hp-sel-ttl').value;
+          const reads = document.getElementById('hp-sel-reads').value;
+          const errMsg = document.getElementById('hp-arch-auth-err');
+
+          try {
+            const res = await fetch('/api/arch-link', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ password, ttl, reads })
+            });
+
+            if (!res.ok) throw new Error(await res.text());
+            const data = await res.json();
+            navigator.clipboard.writeText(data.link);
+            successBanner.textContent = 'Arch Link đã được copy vào clipboard!';
+            successBanner.style.display = 'block';
+            setTimeout(() => successBanner.style.display = 'none', 5000);
+            document.getElementById('hp-arch-auth-modal').classList.add('hidden');
+          } catch (err) {
+            errMsg.textContent = 'Lỗi: ' + err.message;
+            errMsg.classList.remove('hidden');
+          }
+        });
+      }
+    });
+  </script>
