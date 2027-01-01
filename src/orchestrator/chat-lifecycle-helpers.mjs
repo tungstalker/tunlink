@@ -219,6 +219,26 @@ export function formatRelativeShortTime(isoOrMs, nowMs = Date.now()) {
  * Execute a chat lifecycle turn with rigorous timeout, abort handling, stream rejection paths,
  * client disconnect cleanup, and structured lifecycle error reporting.
  */
+export function normalizeLifecycleError(err, { aborted = false } = {}) {
+  const wrapped = err instanceof Error ? err : new Error(String(err || 'Unknown chat lifecycle error'));
+  if (!wrapped.code) {
+    wrapped.code = aborted ? 'ERR_CHAT_ABORTED' : 'ERR_CHAT_LIFECYCLE_FAILURE';
+  }
+  if (wrapped.retryable === undefined) {
+    wrapped.retryable = Boolean(
+      wrapped.code === 'ERR_CHAT_TIMEOUT' ||
+      wrapped.code === 'ERR_CHAT_ABORTED' ||
+      /network|timeout|econnreset|etimedout/i.test(wrapped.message)
+    );
+  }
+  return {
+    code: String(wrapped.code || 'ERR_CHAT_LIFECYCLE_FAILURE'),
+    message: String(wrapped.message || 'Unknown error'),
+    retryable: Boolean(wrapped.retryable),
+    timestamp: Date.now()
+  };
+}
+
 export async function executeChatLifecycleTurn(taskFn, {
   timeoutMs = 30000,
   signal,
