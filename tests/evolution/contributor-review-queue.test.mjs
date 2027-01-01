@@ -206,3 +206,33 @@ test('ContributorReviewQueue: enforces MAX_STORED_PROPOSALS eviction cap strictl
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('ContributorReviewQueue: handles edge cases like large patch truncation and review errors', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-queue-edge2-'));
+  try {
+    const queue = new ContributorReviewQueue({ dataDir: tmpDir });
+    
+    // Test patch truncation (> 24KB)
+    const hugePatch = 'a'.repeat(30 * 1024);
+    const subRes = queue.submitProposal({
+      title: 'Large patch test',
+      contributor: 'Charlie',
+      affectedFiles: ['custom-modules/large.mjs'],
+      patch: hugePatch
+    });
+    assert.equal(subRes.ok, true);
+    assert.equal(subRes.proposal.patch.length, 24 * 1024);
+
+    // Test invalid review decision
+    assert.throws(() => {
+      queue.reviewProposal(subRes.proposal.id, { decision: 'maybe' });
+    }, /decision phải là/);
+
+    // Test non-existent proposal review
+    assert.throws(() => {
+      queue.reviewProposal('crp-doesnotexist', { decision: 'approve' });
+    }, /Không tìm thấy đề xuất/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

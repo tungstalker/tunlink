@@ -117,6 +117,14 @@ function resolveEngineForNodeModel(node, requestedEngine = '', requestedModel = 
 }
 
 export function classifyChatIntent(text, { mode = 'auto', hasAttachments = false, projectId = '', roster = [] } = {}) {
+  if (text === null || text === undefined) {
+    return {
+      kind: 'direct_chat',
+      reason: 'null-or-undefined-input',
+      shouldSkipPlanner: true,
+      preferOrchestratorBrain: true
+    };
+  }
   const rawText = (typeof text === 'string' || typeof text === 'number') ? String(text) : '';
   const clean = rawText.replace(/\s+/g, ' ').trim();
   const normMode = String(mode || 'auto').trim().toLowerCase();

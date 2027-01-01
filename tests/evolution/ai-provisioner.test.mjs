@@ -51,3 +51,30 @@ test('planCapabilityProvision - retries and falls back on guardrail rejection', 
   assert.equal(result.fallback, true);
   assert.equal(result.plan.action, 'route_cloud_api');
 });
+
+test('parseStrictProvisionJson - handles empty or non-object input gracefully', () => {
+  const emptyResult = parseStrictProvisionJson('');
+  assert.equal(emptyResult.ok, false);
+  assert.equal(emptyResult.error, 'EMPTY_PLANNER_OUTPUT');
+
+  const arrayResult = parseStrictProvisionJson('[1, 2, 3]');
+  assert.equal(arrayResult.ok, false);
+  assert.equal(arrayResult.error, 'INVALID_JSON: expected JSON object');
+});
+
+test('buildCloudFallbackPlan - defaults unknown capability correctly', () => {
+  const fallback = buildCloudFallbackPlan(null, 'Custom failure');
+  assert.equal(fallback.action, 'route_cloud_api');
+  assert.match(fallback.reasoning, /unknown/);
+});
+
+test('createTier1SwarmCaller - handles roster fetch error', async () => {
+  const mockFetch = async () => ({
+    ok: false,
+    status: 500
+  });
+  const caller = createTier1SwarmCaller({ fetchFn: mockFetch, targetNodeId: '' });
+  await assert.rejects(async () => {
+    await caller('test prompt');
+  }, /Roster request failed: HTTP 500/);
+});
