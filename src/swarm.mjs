@@ -671,7 +671,28 @@ export class SwarmOrchestrator {
     job.lastActivityAt = new Date().toISOString();
   }
 
-  reapStaleJobs(maxAgeMs = 20 * 60 * 1000, { inactivityMs = 5 * 60 * 1000 } = {}) {
+  async _withActiveJobHeartbeat(fn, { intervalMs = 30_000, maxDurationMs = 12 * 60 * 1000 } = {}) {
+    const startedAt = Date.now();
+    const hb = setInterval(() => {
+      if (Date.now() - startedAt > maxDurationMs) {
+        clearInterval(hb);
+        return;
+      }
+      if (!this.activeJobIds || this.activeJobIds.size === 0) return;
+      for (const id of this.activeJobIds) {
+        const job = this.jobs?.find?.((j) => j && j.id === id);
+        if (job) this.touchJobActivity(job);
+      }
+    }, intervalMs);
+    hb.unref?.();
+    try {
+      return await fn();
+    } finally {
+      clearInterval(hb);
+    }
+  }
+
+  reapStaleJobs(maxAgeMs = 20 * 60 * 1000, { inactivityMs = 10 * 60 * 1000 } = {}) {
     const activeStatuses = new Set(['planning', 'running', 'reviewing', 'syncing', 'verifying']);
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
@@ -3737,26 +3758,27 @@ export class SwarmOrchestrator {
 
     if (engine === 'image-gen') {
       const promptText = prompt || messages?.[messages.length - 1]?.content || '';
-      let res;
-      if (this.callMeshGenerateImage) {
-        res = await this.callMeshGenerateImage({
-          prompt: promptText,
-          model: model && model !== 'Gemini / Imagen' && model !== 'gemini-image' ? model : '',
-          workerNodeId: targetNodeId || cfg.nodeId,
-          profileSlug: this._activeProfileSlug || 'default',
-          projectSlug: this._activeProjectSlug || '',
-          quickMedia: Boolean(this._activeQuickMedia)
-        });
-      } else if (this.aiPool && typeof this.aiPool.generateImage === 'function') {
-        res = await this.aiPool.generateImage({
-          prompt: promptText,
-          workerNodeId: targetNodeId || cfg.nodeId,
-          openUrlFn: openUrlOnMachine,
-          setClipboardFn: setClipboardText
-        });
-      } else {
+      const res = await this._withActiveJobHeartbeat(async () => {
+        if (this.callMeshGenerateImage) {
+          return this.callMeshGenerateImage({
+            prompt: promptText,
+            model: model && model !== 'Gemini / Imagen' && model !== 'gemini-image' ? model : '',
+            workerNodeId: targetNodeId || cfg.nodeId,
+            profileSlug: this._activeProfileSlug || 'default',
+            projectSlug: this._activeProjectSlug || '',
+            quickMedia: Boolean(this._activeQuickMedia)
+          });
+        }
+        if (this.aiPool && typeof this.aiPool.generateImage === 'function') {
+          return this.aiPool.generateImage({
+            prompt: promptText,
+            workerNodeId: targetNodeId || cfg.nodeId,
+            openUrlFn: openUrlOnMachine,
+            setClipboardFn: setClipboardText
+          });
+        }
         throw new Error('Dịch vụ tạo ảnh AI chưa sẵn sàng.');
-      }
+      });
       const safeAlt = String(promptText || 'Generated Media').replace(/[\[\]\r\n]/g, ' ').slice(0, 80);
       const isVideoOut = Boolean(res.mimeType?.startsWith('video/') || /\.(mp4|webm)$/i.test(res.imageUrl || ''));
       const resBadge = res.resolutionBadge && !isVideoOut ? ` • ${res.resolutionBadge}` : '';
@@ -5154,16 +5176,18 @@ export class SwarmOrchestrator {
 
     // 3C. AI Image Generation (Gemini/Imagen API + Web fallback + Mesh sharing)
     if (eng === 'image-gen') {
-      const res = this.callMeshGenerateImage
-        ? await this.callMeshGenerateImage({
-            prompt: instruction,
-            model: model && model !== 'Gemini / Imagen' ? model : '',
-            workerNodeId: targetNodeId || cfg.nodeId,
-            profileSlug: this._activeProfileSlug || 'default',
-            projectSlug: this._activeProjectSlug || '',
-            quickMedia: Boolean(this._activeQuickMedia)
-          })
-        : await this.aiPool?.generateImage?.({ prompt: instruction, workerNodeId: targetNodeId || cfg.nodeId, openUrlFn: openUrlOnMachine, setClipboardFn: setClipboardText });
+      const res = await this._withActiveJobHeartbeat(async () => (
+        this.callMeshGenerateImage
+          ? this.callMeshGenerateImage({
+              prompt: instruction,
+              model: model && model !== 'Gemini / Imagen' ? model : '',
+              workerNodeId: targetNodeId || cfg.nodeId,
+              profileSlug: this._activeProfileSlug || 'default',
+              projectSlug: this._activeProjectSlug || '',
+              quickMedia: Boolean(this._activeQuickMedia)
+            })
+          : this.aiPool?.generateImage?.({ prompt: instruction, workerNodeId: targetNodeId || cfg.nodeId, openUrlFn: openUrlOnMachine, setClipboardFn: setClipboardText })
+      ));
       if (!res) throw new Error('Dịch vụ tạo ảnh AI chưa sẵn sàng.');
       const safeAlt = String(instruction || 'Generated Media').replace(/[\[\]\r\n]/g, ' ').slice(0, 80);
       const isVideoOut = Boolean(res.mimeType?.startsWith('video/') || /\.(mp4|webm)$/i.test(res.imageUrl || ''));

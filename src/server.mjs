@@ -615,7 +615,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.482';
+let APP_VERSION = '5.25.483';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -6885,9 +6885,9 @@ const updater = new AutoUpdater({
   },
   isTaskStuck: () => {
     try {
-      const reaped = swarm?.reapStaleJobs?.(10 * 60 * 1000, { inactivityMs: 3 * 60 * 1000 }) || 0;
+      const reaped = swarm?.reapStaleJobs?.(20 * 60 * 1000, { inactivityMs: 10 * 60 * 1000 }) || 0;
       if (reaped > 0) return true;
-      if (busyState.busy && busyState.startedAt && (Date.now() - new Date(busyState.startedAt).getTime() > 3 * 60 * 1000)) {
+      if (busyState.busy && busyState.startedAt && (Date.now() - new Date(busyState.startedAt).getTime() > 10 * 60 * 1000)) {
         return true;
       }
     } catch {}
