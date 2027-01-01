@@ -22,23 +22,23 @@ test('PeerHealer rejects malformed or empty peer IDs', async () => {
   );
 });
 
-test('PeerHealer handles unresponsive or dead peers', async () => {
+test('PeerHealer handles unresponsive or dead peers gracefully', async () => {
   const healer = new PeerHealer();
-  await assert.rejects(
-    () => healer.healPeer('dead-beta-2'),
-    /HEALTH_MONITOR_FAIL: Peer not found in registry or unresponsive/
-  );
-  await assert.rejects(
-    () => healer.healPeer('peer-not-found'),
-    /HEALTH_MONITOR_FAIL: Peer not found in registry or unresponsive/
-  );
+  for (const peerId of ['dead-beta-2', 'peer-not-found', 'missing-peer']) {
+    const result = await healer.healPeer(peerId);
+    assert.strictEqual(result.peerId, peerId);
+    assert.strictEqual(result.status, 'not_found');
+    assert.strictEqual(result.code, 'ERR_PEER_NOT_FOUND');
+    assert.strictEqual(result.attempts, 0);
+  }
+  assert.strictEqual(healer.circuitBreaker.isOpen, false);
 });
 
 test('monitorPeers handles mixed peer states correctly', async () => {
   const results = await monitorPeers(['node-1', 'dead-node-2', '']);
   assert.strictEqual(results.length, 3);
   assert.strictEqual(results[0].status, 'healed');
-  assert.strictEqual(results[1].status, 'failed');
+  assert.strictEqual(results[1].status, 'not_found');
   assert.strictEqual(results[2].status, 'failed');
 });
 
@@ -52,13 +52,10 @@ test('PeerHealer successfully recovers from transient heartbeat timeouts across 
 
 test('PeerHealer identifies ERR_PEER_NOT_FOUND specifically', async () => {
   const healer = new PeerHealer();
-  try {
-    await healer.healPeer('peer-not-found');
-    assert.fail('Should have thrown');
-  } catch (err) {
-    assert.strictEqual(err.code, 'ERR_PEER_NOT_FOUND');
-    assert.match(err.message, /HEALTH_MONITOR_FAIL/);
-  }
+  const result = await healer.healPeer('peer-not-found');
+  assert.strictEqual(result.code, 'ERR_PEER_NOT_FOUND');
+  assert.strictEqual(result.status, 'not_found');
+  assert.match(result.error, /HEALTH_MONITOR_FAIL/);
 });
 
 test('PeerHealer circuit breaker opens and resets correctly', async () => {
@@ -87,7 +84,7 @@ test('monitorPeers continues gracefully when a peer is not found', async () => {
   const healer = new PeerHealer();
   const results = await healer.monitorPeers(['peer-not-found', 'node-valid']);
   assert.strictEqual(results.length, 2);
-  assert.strictEqual(results[0].status, 'failed');
+  assert.strictEqual(results[0].status, 'not_found');
   assert.match(results[0].error, /HEALTH_MONITOR_FAIL: Peer not found/);
   assert.strictEqual(results[1].status, 'healed');
 });

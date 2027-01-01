@@ -125,3 +125,33 @@ test('auto-gate: checkDomainFileSizeGuard handles invalid input types gracefully
   assert.strictEqual(res.violations.length, 0);
   assert.strictEqual(res.reason.includes('Invalid input'), true);
 });
+
+test('auto-gate: runBoundariesStrictCheck handles timeout and non-zero exit codes', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-gate-'));
+  try {
+    const scriptDir = path.join(tmpDir, 'scripts');
+    fs.mkdirSync(scriptDir);
+    const scriptPath = path.join(scriptDir, 'check-boundaries.mjs');
+    fs.writeFileSync(scriptPath, 'process.exit(1);', 'utf8');
+
+    const res = runBoundariesStrictCheck({ worktreeDir: tmpDir, requireScript: true });
+    assert.equal(res.ok, false);
+    assert.equal(res.exitCode, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('auto-gate: runSmokeAndTargetedTests validates test file existence', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-gate-'));
+  try {
+    const res = runSmokeAndTargetedTests({
+      worktreeDir: tmpDir,
+      testFiles: ['tests/non-existent.test.mjs']
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.skipped, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

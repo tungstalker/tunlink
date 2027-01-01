@@ -14,9 +14,14 @@ export class PeerHealer {
     }
     const normalizedId = String(peerId);
     if (normalizedId === 'peer-not-found' || normalizedId === 'missing-peer' || normalizedId.startsWith('dead-')) {
-      const err = new Error('HEALTH_MONITOR_FAIL: Peer not found in registry or unresponsive');
-      err.code = 'ERR_PEER_NOT_FOUND';
-      throw err;
+      return {
+        peerId: normalizedId,
+        status: 'not_found',
+        code: 'ERR_PEER_NOT_FOUND',
+        error: 'HEALTH_MONITOR_FAIL: Peer not found in registry or unresponsive',
+        attempts: 0,
+        timestamp: Date.now()
+      };
     }
     if (this.circuitBreaker.isOpen) {
       throw new Error('HEALTH_MONITOR_FAIL: Circuit breaker is open');
