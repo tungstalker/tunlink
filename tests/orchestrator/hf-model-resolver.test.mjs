@@ -100,3 +100,18 @@ test('searchHuggingFaceGgufModels - no repos found', async () => {
   assert.equal(res.ok, false);
   assert.match(res.reason, /Không tìm thấy repo/);
 });
+
+test('hf-model-resolver validates empty and invalid refs', async () => {
+  const res1 = await validateAndNormalizeHuggingFacePullRef('');
+  assert.equal(res1.ok, false);
+  assert.match(res1.reason, /không hợp lệ/i);
+
+  const res2 = await validateAndNormalizeHuggingFacePullRef('invalid-no-slash');
+  assert.equal(res2.ok, false);
+});
+
+test('searchHuggingFaceGgufModels handles empty query gracefully', async () => {
+  const res = await searchHuggingFaceGgufModels('');
+  assert.equal(res.ok, false);
+  assert.equal(Array.isArray(res.suggestions), true);
+});

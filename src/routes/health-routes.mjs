@@ -1,16 +1,69 @@
 import os from 'node:os';
 
+function toFiniteNumber(val, fallback = 0) {
+  const num = Number(val);
+  return Number.isFinite(num) ? num : fallback;
+}
+
+function wrapHandler(handlerName, fn) {
+  return async function safeWrapped(req, res, ctx = {}) {
+    try {
+      return await fn(req, res, ctx);
+    } catch (err) {
+      if (res && typeof res.headersSent === 'boolean' && !res.headersSent && typeof ctx.sendJson === 'function') {
+        ctx.sendJson(res, 500, {
+          ok: false,
+          data: null,
+          error: {
+            code: 'SIGNAL_UNAVAILABLE',
+            message: 'Internal telemetry signal failure'
+          }
+        });
+      }
+      return true;
+    }
+  };
+}
+
 export async function handleHealthRoutes(req, res, ctx = {}) {
   if (ctx.phase && ctx.phase !== 'public') return false;
   const pathname = ctx.pathname ?? '';
 
   if (req.method === 'GET' && (pathname === '/api/health' || pathname === '/health')) {
+    let bootIdentityData = { mismatch: false, reason: '', error: '' };
+    try {
+      bootIdentityData = typeof ctx.readBootIdentity === 'function' ? ctx.readBootIdentity() : {};
+    } catch (err) {
+      bootIdentityData = { mismatch: false, reason: '', error: err?.message || String(err) };
+    }
+
+    if (bootIdentityData && bootIdentityData.mismatch) {
+      ctx.sendJson(res, 500, {
+        ok: false,
+        data: null,
+        error: {
+          code: 'IDENTITY_MISMATCH',
+          message: bootIdentityData.reason || 'Server boot identity mismatch detected on disk'
+        }
+      }, { 'Cache-Control': 'no-store' });
+      return true;
+    }
+
     const adm = await ctx.detectAdminPrivileged({ username: ctx.getOsUsername() }).catch(() => ({
       admin_privileged: false,
       method: 'none'
     }));
     const config = ctx.config || {};
+    
+    let diskData = { level: 'unknown', volumes: [], warnings: [], error: '' };
+    try {
+      diskData = typeof ctx.readDiskHealth === 'function' ? ctx.readDiskHealth() : {};
+    } catch (err) {
+      diskData = { level: 'unknown', volumes: [], warnings: [], error: err?.message || String(err) };
+    }
+
     ctx.sendJson(res, 200, {
+      ok: true,
       app: 'TunLink',
       version: ctx.appVersion,
       status: 'ok',
@@ -27,20 +80,8 @@ export async function handleHealthRoutes(req, res, ctx = {}) {
       admin_privileged: Boolean(adm?.admin_privileged),
       adminPrivilegeMethod: adm?.method || 'none',
       remoteReady: Boolean(ctx.tunnel.getActivePublicUrl()),
-      bootIdentity: (() => {
-        try {
-          return ctx.readBootIdentity();
-        } catch (err) {
-          return { mismatch: false, reason: '', error: err?.message || String(err) };
-        }
-      })(),
-      disk: (() => {
-        try {
-          return ctx.readDiskHealth();
-        } catch (err) {
-          return { level: 'unknown', volumes: [], warnings: [], error: err?.message || String(err) };
-        }
-      })()
+      bootIdentity: bootIdentityData,
+      disk: diskData
     }, { 'Cache-Control': 'no-store' });
     return true;
   }
