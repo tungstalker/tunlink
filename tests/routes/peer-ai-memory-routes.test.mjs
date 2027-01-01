@@ -48,3 +48,24 @@ test('peer-ai-memory-routes: handles config GET', async () => {
   assert.strictEqual(handled, true);
   assert.strictEqual(mockRes.body.ok, true);
 });
+
+test('peer-ai-memory-routes: handles missing service gracefully', async () => {
+  const mockRes = { statusCode: 200, body: null };
+  const mockCtx = {
+    phase: 'peer-control',
+    pathname: '/api/peer-ai/memory/entries',
+    url: new URL('http://localhost/api/peer-ai/memory/entries?profile=missing'),
+    enforceProfileAuth: () => true,
+    centralMemoryProfiles: {
+      getServiceForProfile: () => { throw new Error('SERVICE_OFFLINE'); }
+    },
+    sendJson: (res, code, data) => { res.statusCode = code; res.body = data; }
+  };
+
+  const req = { method: 'GET' };
+  const handled = await handlePeerAiMemoryRoutes(req, mockRes, mockCtx);
+  assert.strictEqual(handled, true);
+  assert.strictEqual(mockRes.statusCode, 400);
+  assert.strictEqual(mockRes.body.ok, false);
+  assert.strictEqual(mockRes.body.code, 'MEMORY_ERROR');
+});

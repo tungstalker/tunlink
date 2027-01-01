@@ -84,3 +84,31 @@ test('createTier1SwarmCaller - handles roster fetch error', async () => {
     await caller('test prompt');
   }, /Roster request failed: HTTP 500/);
 });
+
+test('buildProvisionPrompt - includes rejection feedback block when provided', () => {
+  const prompt = buildProvisionPrompt('cap', [], { rejectionFeedback: 'bad vram' });
+  assert.match(prompt, /PREVIOUS PLAN REJECTED BY HARD GUARDRAILS/);
+  assert.match(prompt, /bad vram/);
+});
+
+test('parseStrictProvisionJson - rejects non-finite numeric estimates', () => {
+  const result = parseStrictProvisionJson('{"action":"pull_model","target_node_id":null,"target_slot_id":null,"engine":"e","model_id":"m","estimated_vram_gb":"x","estimated_disk_gb":1,"evict_models":[],"reasoning":"r"}');
+  assert.equal(result.ok, false);
+  assert.equal(result.error, 'INVALID_NUMERIC_ESTIMATE: estimated_vram_gb and estimated_disk_gb must be numbers');
+});
+
+test('createTier1SwarmCaller - uses resolveBrainFn when targetNodeId missing', async () => {
+  const mockFetch = async (url, opts) => {
+    if (String(url).includes('/api/ai-bus/ask')) {
+      return { ok: true, json: async () => ({ ok: true, reply: 'planned' }) };
+    }
+    return { ok: true, json: async () => ({ roster: [] }) };
+  };
+  const caller = createTier1SwarmCaller({
+    fetchFn: mockFetch,
+    targetNodeId: '',
+    resolveBrainFn: async () => ({ node_id: 'node-1', engine: 'splash', model: 'm1' })
+  });
+  const out = await caller('prompt');
+  assert.equal(out, 'planned');
+});
