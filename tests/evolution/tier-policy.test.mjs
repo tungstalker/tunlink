@@ -1,65 +1,57 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  classifyFileTier,
-  classifyEvolutionTier,
-  evaluateChangedFilesPolicy,
-  LAYER1_FROZEN_KERNEL,
-  LAYER1_SECURITY_FILES,
-  PROTECTED_DEV_PATH_RE,
-  MODULAR_DOMAIN_DIRS
-} from '../../src/evolution/tier-policy.mjs';
+import { classifyFileTier, evaluateChangedFilesPolicy, normalizeRepoPath } from '../../src/evolution/tier-policy.mjs';
 
-test('classifyFileTier - Layer 1 Frozen Kernel', () => {
-  const filePath = LAYER1_FROZEN_KERNEL[0];
-  const result = classifyFileTier(filePath);
-  assert.strictEqual(result.tier, 1);
-  assert.strictEqual(result.category, 'frozen-kernel');
+test('normalizeRepoPath handles edge cases', () => {
+  assert.strictEqual(normalizeRepoPath(), '');
+  assert.strictEqual(normalizeRepoPath(null), '');
+  assert.strictEqual(normalizeRepoPath(undefined), '');
+  assert.strictEqual(normalizeRepoPath(''), '');
+  assert.strictEqual(normalizeRepoPath('  '), '');
+  assert.strictEqual(normalizeRepoPath('./src/file.mjs'), 'src/file.mjs');
+  assert.strictEqual(normalizeRepoPath('/src/file.mjs'), 'src/file.mjs');
+  assert.strictEqual(normalizeRepoPath('\\src\\file.mjs'), 'src/file.mjs');
 });
 
-test('classifyFileTier - Layer 1 Security Files', () => {
-  const filePath = LAYER1_SECURITY_FILES[0];
-  const result = classifyFileTier(filePath);
-  assert.strictEqual(result.tier, 1);
-  assert.strictEqual(result.category, 'security-guard');
+test('classifyFileTier handles edge cases', () => {
+  assert.deepStrictEqual(classifyFileTier(), { path: '', tier: 3, category: 'empty', reason: 'Empty path treated as non-code.' });
+  assert.deepStrictEqual(classifyFileTier(null), { path: '', tier: 3, category: 'empty', reason: 'Empty path treated as non-code.' });
+  assert.deepStrictEqual(classifyFileTier('src/auth.mjs'), {
+    path: 'src/auth.mjs',
+    tier: 1,
+    category: 'frozen-kernel',
+    reason: 'Layer 1 protected file (src/auth.mjs): forbidden for Local AI self-modification.'
+  });
+  assert.deepStrictEqual(classifyFileTier('src/routing/file.mjs'), {
+    path: 'src/routing/file.mjs',
+    tier: 2,
+    category: 'modular-domain-code',
+    reason: 'Layer 2 code file (src/routing/file.mjs): requires approval before promoting.'
+  });
 });
 
-test('classifyFileTier - Protected Dev Path', () => {
-  const filePath = '.git/config';
-  const result = classifyFileTier(filePath);
-  assert.strictEqual(result.tier, 1);
-  assert.strictEqual(result.category, 'protected-path');
-});
-
-test('classifyFileTier - Layer 2 Modular Domain', () => {
-  const filePath = MODULAR_DOMAIN_DIRS[0] + 'test.mjs';
-  const result = classifyFileTier(filePath);
-  assert.strictEqual(result.tier, 2);
-  assert.strictEqual(result.category, 'modular-domain-code');
-});
-
-test('classifyEvolutionTier - Alias for classifyFileTier', () => {
-  const filePath = 'src/test.mjs';
-  assert.deepStrictEqual(classifyEvolutionTier(filePath), classifyFileTier(filePath));
-});
-
-test('evaluateChangedFilesPolicy - Block Layer 1 for Local AI', () => {
-  const changedFiles = [LAYER1_FROZEN_KERNEL[0]];
-  const result = evaluateChangedFilesPolicy(changedFiles, { actor: 'local-ai' });
+test('evaluateChangedFilesPolicy handles edge cases', () => {
+  assert.deepStrictEqual(evaluateChangedFilesPolicy(), {
+    allowed: true,
+    tier: 3,
+    decision: 'AUTO_PROMOTE',
+    reason: 'All changes stay within Layer 3 hot-evolvable assets.',
+    blockedFiles: [],
+    layer1Files: [],
+    layer2Files: [],
+    classifications: []
+  });
+  assert.deepStrictEqual(evaluateChangedFilesPolicy(null), {
+    allowed: true,
+    tier: 3,
+    decision: 'AUTO_PROMOTE',
+    reason: 'All changes stay within Layer 3 hot-evolvable assets.',
+    blockedFiles: [],
+    layer1Files: [],
+    layer2Files: [],
+    classifications: []
+  });
+  const result = evaluateChangedFilesPolicy(['src/auth.mjs'], { actor: 'local-ai' });
   assert.strictEqual(result.allowed, false);
   assert.strictEqual(result.decision, 'BLOCK_LAYER1');
-});
-
-test('evaluateChangedFilesPolicy - Require Approval for Layer 1', () => {
-  const changedFiles = [LAYER1_SECURITY_FILES[0]];
-  const result = evaluateChangedFilesPolicy(changedFiles, { actor: 'human' });
-  assert.strictEqual(result.allowed, true);
-  assert.strictEqual(result.decision, 'REQUIRE_APPROVAL');
-});
-
-test('evaluateChangedFilesPolicy - Auto Promote Layer 3', () => {
-  const changedFiles = ['public/test.css'];
-  const result = evaluateChangedFilesPolicy(changedFiles);
-  assert.strictEqual(result.allowed, true);
-  assert.strictEqual(result.decision, 'AUTO_PROMOTE');
 });

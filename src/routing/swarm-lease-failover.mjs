@@ -37,6 +37,21 @@ export class SwarmLeaseFailover {
   #running = false;
 
   constructor(opts = {}) {
+    if (opts !== null && typeof opts !== 'object') {
+      throw new Error('SwarmLeaseFailover: opts must be an object');
+    }
+    if (opts.leaseTtlMs !== undefined && (typeof opts.leaseTtlMs !== 'number' || Number.isNaN(opts.leaseTtlMs))) {
+      throw new Error('SwarmLeaseFailover: leaseTtlMs must be a number');
+    }
+    if (opts.healthIntervalMs !== undefined && (typeof opts.healthIntervalMs !== 'number' || Number.isNaN(opts.healthIntervalMs))) {
+      throw new Error('SwarmLeaseFailover: healthIntervalMs must be a number');
+    }
+    if (opts.maxRetries !== undefined && (typeof opts.maxRetries !== 'number' || Number.isNaN(opts.maxRetries))) {
+      throw new Error('SwarmLeaseFailover: maxRetries must be a number');
+    }
+    if (opts.backoffBaseMs !== undefined && (typeof opts.backoffBaseMs !== 'number' || Number.isNaN(opts.backoffBaseMs))) {
+      throw new Error('SwarmLeaseFailover: backoffBaseMs must be a number');
+    }
     this.#ttl = opts.leaseTtlMs ?? DEFAULT_LEASE_TTL_MS;
     this.#healthInterval = opts.healthIntervalMs ?? DEFAULT_HEALTH_INTERVAL_MS;
     this.#maxRetries = opts.maxRetries ?? DEFAULT_MAX_RETRIES;

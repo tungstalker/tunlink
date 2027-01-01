@@ -1,0 +1,80 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  SwarmLeaseFailover,
+  TabStateIsolator,
+  createSwarmFailover,
+  createTabIsolator,
+  DEFAULT_LEASE_TTL_MS
+} from '../../src/routing/swarm-lease-failover.mjs';
+
+test('SwarmLeaseFailover should throw error for invalid options', () => {
+  assert.throws(() => {
+    new SwarmLeaseFailover({ leaseTtlMs: 'invalid' });
+  }, /leaseTtlMs must be a number/);
+  assert.throws(() => {
+    new SwarmLeaseFailover({ healthIntervalMs: 'bad' });
+  }, /healthIntervalMs must be a number/);
+  assert.throws(() => {
+    new SwarmLeaseFailover({ maxRetries: 'bad' });
+  }, /maxRetries must be a number/);
+  assert.throws(() => {
+    new SwarmLeaseFailover({ backoffBaseMs: 'bad' });
+  }, /backoffBaseMs must be a number/);
+});
+
+test('SwarmLeaseFailover member management and lease acquisition', () => {
+  const swarm = createSwarmFailover({ leaseTtlMs: 1000 });
+  assert.strictEqual(swarm.members.length, 0);
+  assert.strictEqual(swarm.leaderId, null);
+
+  swarm.addMember({ id: 'm1', priority: 1 });
+  swarm.addMember({ id: 'm2', priority: 2 });
+  assert.strictEqual(swarm.members.length, 2);
+
+  const lease = swarm.acquire('m1');
+  assert.ok(lease);
+  assert.strictEqual(lease.memberId, 'm1');
+  assert.strictEqual(swarm.leaderId, 'm1');
+  assert.strictEqual(swarm.isLeaseValid('m1'), true);
+
+  const renewed = swarm.renew('m1');
+  assert.ok(renewed);
+
+  swarm.release('m1');
+  assert.strictEqual(swarm.isLeaseValid('m1'), false);
+});
+
+test('SwarmLeaseFailover automatic failover behavior', async () => {
+  let failoverEvent = null;
+  const swarm = new SwarmLeaseFailover({
+    leaseTtlMs: 500,
+    onFailover: (ev) => { failoverEvent = ev; }
+  });
+
+  swarm.addMember({ id: 'nodeA', priority: 1 });
+  swarm.addMember({ id: 'nodeB', priority: 2 });
+
+  swarm.acquire('nodeA');
+  assert.strictEqual(swarm.leaderId, 'nodeA');
+
+  const nextLease = await swarm.failover();
+  assert.ok(nextLease);
+  assert.strictEqual(nextLease.memberId, 'nodeB');
+  assert.deepEqual(failoverEvent, { from: 'nodeA', to: 'nodeB', reason: 'explicit_failover' });
+});
+
+test('TabStateIsolator basic functions', () => {
+  const isolator = createTabIsolator('test-channel');
+  assert.ok(isolator.windowId);
+  assert.strictEqual(isolator.closed, false);
+
+  let received = false;
+  isolator.on('ping', () => { received = true; });
+  
+  const posted = isolator.post('ping', { test: true });
+  assert.strictEqual(typeof posted, 'boolean');
+
+  isolator.close();
+  assert.strictEqual(isolator.closed, true);
+});

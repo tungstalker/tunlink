@@ -244,3 +244,27 @@ test('handleOrchestratorRoutingRoutes - GET request with resolveOrchestratorBrai
   assert.deepEqual(dataSent.config, { mode: 'custom-resolved' });
   assert.deepEqual(dataSent.resolved, { model: 'test-model' });
 });
+
+test('handleOrchestratorRoutingRoutes - PATCH request with missing body or invalid profile validation error returns 400', async () => {
+  const req = { method: 'PATCH' };
+  const res = {};
+  let statusSent, dataSent;
+  const store = {
+    updateConfig: () => ({ ok: true })
+  };
+  const ctx = {
+    phase: 'auth',
+    pathname: '/api/routing/orchestrator',
+    orchestratorBrainStore: store,
+    readJsonBody: async () => ({ profile: 'inval!d_prof' }),
+    sendJson: (r, status, data) => {
+      statusSent = status;
+      dataSent = data;
+    }
+  };
+  const handled = await handleOrchestratorRoutingRoutes(req, res, ctx);
+  assert.equal(handled, true);
+  assert.equal(statusSent, 400);
+  assert.equal(dataSent.ok, false);
+  assert.match(dataSent.message, /Invalid profile ID format/);
+});
