@@ -31,7 +31,9 @@ export function slugifyProjectName(raw = '') {
 
 export function diagnosePeerHealerHealth({ status = 'ok', latencyMs = 0, error = null } = {}) {
   const lat = Number(latencyMs) || 0;
-  if (status === 'HEALTH_MONITOR_FAIL' || lat > 5000 || (error && error.message !== 'Network interruption')) {
+  const errMsg = error ? String(error.message || error) : '';
+  const isPeerNotFound = errMsg.includes('peer_not_found');
+  if (status === 'HEALTH_MONITOR_FAIL' || (!isPeerNotFound && (lat > 5000 || (error && errMsg !== 'Network interruption')))) {
     return {
       healthy: false,
       code: 'HEALTH_MONITOR_FAIL',

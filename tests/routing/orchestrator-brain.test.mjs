@@ -149,3 +149,53 @@ test('orchestrator brain selection handles HEALTH_MONITOR_FAIL incidents and sev
   assert.equal(res.node_id, 'node-healthy');
   assert.ok(res.score > 0);
 });
+
+test('orchestrator brain selection handles HEALTH_MONITOR_FAIL incidents and heavy load with healthy node fallback', () => {
+  const nodes = [
+    {
+      nodeId: 'node-fail-mon',
+      online: true,
+      platform: 'linux',
+      active_work: { count: 12 },
+      hostSensor: { host_state: 'HEAVY_GPU' },
+      fact_sheet: {
+        compute_slots: [
+          {
+            slot_id: 'gpu0',
+            kind: 'cuda',
+            engines: ['ollama'],
+            loaded_models: ['heavy:70b'],
+            vram_total_gb: 24
+          }
+        ]
+      }
+    },
+    {
+      nodeId: 'node-healthy',
+      online: true,
+      platform: 'linux',
+      active_work: { count: 0 },
+      hostSensor: { host_state: 'IDLE' },
+      fact_sheet: {
+        compute_slots: [
+          {
+            slot_id: 'gpu0',
+            kind: 'cuda',
+            engines: ['ollama'],
+            loaded_models: ['qwen2.5:7b-instruct-q4_K_M'],
+            vram_total_gb: 16
+          }
+        ]
+      }
+    }
+  ];
+
+  const res = selectOrchestratorBrain({
+    config: { mode: 'by_task', manual_node_id: '', manual_model_id: '', manual_engine: '' },
+    nodes,
+    taskType: 'reasoning'
+  });
+
+  assert.equal(res.node_id, 'node-healthy');
+  assert.ok(res.score > 0);
+});
