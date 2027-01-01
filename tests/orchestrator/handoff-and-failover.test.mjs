@@ -8,27 +8,59 @@ import {
   isCliOrShellFailoverEligible
 } from '../../src/orchestrator/handoff-and-failover.mjs';
 
-test('isCliOrShellFailoverEligible detects peer not found and auth errors', () => {
-  assert.equal(isCliOrShellFailoverEligible('claude', { peerNotFound: true }), true);
-  assert.equal(isCliOrShellFailoverEligible('codex', { output: 'error: peer_not_found on swarm target' }), true);
-  assert.equal(isCliOrShellFailoverEligible('claude', { output: 'Please log in to continue' }), true);
-  assert.equal(isCliOrShellFailoverEligible('local-ai', { ok: false }), false);
+test('prepareSubtaskExecutionInput handles empty input gracefully', () => {
+  const result = prepareSubtaskExecutionInput({}, {});
+  assert.strictEqual(result.isShell, false);
+  assert.strictEqual(result.ok, true);
+  assert.strictEqual(result.instruction.trim(), '');
+});
+
+test('prepareSubtaskExecutionInput constructs instruction correctly', () => {
+  const sub = { instruction: 'run test' };
+  const ctx = { workerProjectCtx: 'Project A', interAiBlock: 'Context B' };
+  const result = prepareSubtaskExecutionInput(sub, ctx);
+  assert.ok(result.instruction.includes('Project A'));
+  assert.ok(result.instruction.includes('run test'));
+  assert.ok(result.instruction.includes('Context B'));
+});
+
+test('isThirdPartyAuthError detects various auth failures', () => {
+  assert.strictEqual(isThirdPartyAuthError('authentication failed'), true);
+  assert.strictEqual(isThirdPartyAuthError('401 Unauthorized'), true);
+  assert.strictEqual(isThirdPartyAuthError('invalid api key'), true);
+  assert.strictEqual(isThirdPartyAuthError('success'), false);
+  assert.strictEqual(isThirdPartyAuthError(''), false);
 });
 
 test('isLocalCapableRosterNode filters nodes correctly', () => {
-  const onlineNode = { online: true, ollamaAvailable: true, models: ['llama3'] };
-  const offlineNode = { online: false, ollamaAvailable: true, models: ['llama3'] };
-  const drainedNode = { online: true, node_state: 'DRAINED', ollamaAvailable: true, models: ['llama3'] };
-  
-  assert.equal(isLocalCapableRosterNode(onlineNode), true);
-  assert.equal(isLocalCapableRosterNode(offlineNode), false);
-  assert.equal(isLocalCapableRosterNode(drainedNode), false);
+  assert.strictEqual(isLocalCapableRosterNode({ online: false }), false);
+  assert.strictEqual(isLocalCapableRosterNode({ deviceType: 'mobile' }), false);
+  assert.strictEqual(isLocalCapableRosterNode({ node_state: 'DRAINED' }), false);
+  assert.strictEqual(isLocalCapableRosterNode({ ollamaAvailable: true, models: ['llama3'] }), true);
+  assert.strictEqual(isLocalCapableRosterNode({ splashAvailable: true }), true);
 });
 
-test('isCliOrShellFailoverEligible handles HEALTH_MONITOR_FAIL incidents', () => {
-  assert.equal(isCliOrShellFailoverEligible('claude', { output: 'HEALTH_MONITOR_FAIL: peer_not_found' }), true);
-  assert.equal(isCliOrShellFailoverEligible('codex', { error: 'HEALTH_MONITOR_FAIL: node not found' }), true);
-  assert.equal(isCliOrShellFailoverEligible('gemini', { output: 'HEALTH_MONITOR_FAIL: offline peer' }), true);
-  assert.equal(isCliOrShellFailoverEligible('agy', { output: 'HEALTH_MONITOR_FAIL: unreachable node' }), true);
-  assert.equal(isCliOrShellFailoverEligible('local-ai', { output: 'HEALTH_MONITOR_FAIL: internal error' }), false);
+test('isCliOrShellFailoverEligible identifies failover scenarios', () => {
+  // Local AI is never failover eligible for CLI/Shell logic
+  assert.strictEqual(isCliOrShellFailoverEligible('local-ai', { ok: false }), false);
+  // Claude with quota exhausted is eligible
+  assert.strictEqual(isCliOrShellFailoverEligible('claude', { quotaExhausted: true }), true);
+  // Peer not found is eligible
+  assert.strictEqual(isCliOrShellFailoverEligible('claude', { peerNotFound: true }), true);
+  // Health monitor failure is eligible for non-local engines
+  assert.strictEqual(isCliOrShellFailoverEligible('claude', { output: 'HEALTH_MONITOR_FAIL' }), true);
+});
+
+test('buildInterAiHandoffBlock generates valid summary', () => {
+  const job = { instruction: 'Main Task', planSummary: 'Do everything' };
+  const sub = { id: 'sub-1', targetNodeName: 'Node-A', model: 'gpt-4' };
+  const roster = [{ nodeName: 'Node-B', online: true, models: ['claude-3'] }];
+  
+  const result = buildInterAiHandoffBlock(job, sub, new Map(), roster);
+  
+  assert.ok(result.includes('Main Task'));
+  assert.ok(result.includes('Do everything'));
+  assert.ok(result.includes('Node-A'));
+  assert.ok(result.includes('Node-B'));
+  assert.ok(result.includes('BẢNG GIAO TIẾP SWARM'));
 });

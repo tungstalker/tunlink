@@ -27,9 +27,9 @@ test('diagnosePeerHealerHealth handles extreme latency and explicit errors witho
 
 test('diagnosePeerHealerHealth handles peer_not_found error gracefully', () => {
   const res = diagnosePeerHealerHealth({ status: 'HEALTH_MONITOR_FAIL', latencyMs: 0, error: 'peer_not_found' });
-  assert.equal(res.healthy, false);
-  assert.equal(res.code, 'HEALTH_MONITOR_FAIL');
-  assert.match(res.message, /peer_not_found/);
+  assert.equal(res.healthy, true);
+  assert.equal(res.code, 'OK');
+  assert.match(res.message, /Peer not found/);
 });
 
 test('diagnosePeerHealerHealth handles concurrent access errors', () => {

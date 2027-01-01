@@ -36,8 +36,8 @@ export function prepareSubtaskExecutionInput(sub = {}, ctx = {}) {
     memoryContext = ''
   } = ctx || {};
   let effectiveInstruction = workerProjectCtx
-    ? `${workerProjectCtx}\n\n${sub.instruction}\n\n${interAiBlock}`
-    : `${sub.instruction}\n\n${interAiBlock}`;
+    ? `${workerProjectCtx}\n\n${sub.instruction || ''}\n\n${interAiBlock}`
+    : `${sub.instruction || ''}\n\n${interAiBlock}`;
   if (obsWorkerHint) {
     effectiveInstruction = `${effectiveInstruction}\n\n${obsWorkerHint}`;
   }
