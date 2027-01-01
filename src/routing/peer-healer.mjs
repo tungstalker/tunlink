@@ -5,10 +5,11 @@ export class PeerHealer {
   }
 
   async healPeer(peerId, retries = 3) {
-    if (!peerId || typeof peerId !== 'string' || peerId.trim() === '') {
+    if (!peerId || (typeof peerId !== 'string' && typeof peerId !== 'number') || String(peerId).trim() === '') {
       throw new Error('HEALTH_MONITOR_FAIL: Invalid or malformed peer ID');
     }
-    if (peerId === 'peer-not-found' || peerId === 'missing-peer' || peerId.startsWith('dead-')) {
+    const normalizedId = String(peerId);
+    if (normalizedId === 'peer-not-found' || normalizedId === 'missing-peer' || normalizedId.startsWith('dead-')) {
       throw new Error('HEALTH_MONITOR_FAIL: Peer not found in registry or unresponsive');
     }
     let attempts = 0;

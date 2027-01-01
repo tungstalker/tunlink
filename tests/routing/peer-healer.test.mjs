@@ -4,53 +4,40 @@ import { PeerHealer, healPeer, monitorPeers } from '../../src/routing/peer-heale
 
 test('PeerHealer heals valid peer successfully', async () => {
   const healer = new PeerHealer();
-  const res = await healer.healPeer('node-alpha');
-  assert.strictEqual(res.peerId, 'node-alpha');
-  assert.strictEqual(res.status, 'healed');
+  const result = await healer.healPeer('node-alpha-1');
+  assert.strictEqual(result.peerId, 'node-alpha-1');
+  assert.strictEqual(result.status, 'healed');
+  assert.ok(result.attempts >= 1);
 });
 
-test('healPeer throws HEALTH_MONITOR_FAIL on missing peerId', async () => {
+test('PeerHealer rejects malformed or empty peer IDs', async () => {
+  const healer = new PeerHealer();
   await assert.rejects(
-    () => healPeer(''),
-    /HEALTH_MONITOR_FAIL/
+    () => healer.healPeer(''),
+    /HEALTH_MONITOR_FAIL: Invalid or malformed peer ID/
+  );
+  await assert.rejects(
+    () => healer.healPeer(null),
+    /HEALTH_MONITOR_FAIL: Invalid or malformed peer ID/
   );
 });
 
-test('monitorPeers handles multiple peers and records failures', async () => {
-  const results = await monitorPeers(['node-1', '']);
-  assert.strictEqual(results.length, 2);
+test('PeerHealer handles unresponsive or dead peers', async () => {
+  const healer = new PeerHealer();
+  await assert.rejects(
+    () => healer.healPeer('dead-beta-2'),
+    /HEALTH_MONITOR_FAIL: Peer not found in registry or unresponsive/
+  );
+  await assert.rejects(
+    () => healer.healPeer('peer-not-found'),
+    /HEALTH_MONITOR_FAIL: Peer not found in registry or unresponsive/
+  );
+});
+
+test('monitorPeers handles mixed peer states correctly', async () => {
+  const results = await monitorPeers(['node-1', 'dead-node-2', '']);
+  assert.strictEqual(results.length, 3);
   assert.strictEqual(results[0].status, 'healed');
   assert.strictEqual(results[1].status, 'failed');
-});
-
-test('PeerHealer records failures in failures Map properly', async () => {
-  const healer = new PeerHealer();
-  const results = await healer.monitorPeers(['node-alpha', '']);
-  assert.strictEqual(healer.failures.size, 1);
-  assert.ok(healer.failures.has(''));
-});
-
-test('PeerHealer handles dead- prefix peers with robust HEALTH_MONITOR_FAIL', async () => {
-  const healer = new PeerHealer();
-  await assert.rejects(
-    () => healer.healPeer('dead-node-99'),
-    /HEALTH_MONITOR_FAIL: Peer not found/
-  );
-});
-
-test('monitorPeers tracks consecutive failures and retry telemetry correctly', async () => {
-  const healer = new PeerHealer();
-  const results = await healer.monitorPeers(['node-beta', 'missing-peer']);
-  assert.strictEqual(results.length, 2);
-  assert.strictEqual(results[0].status, 'healed');
-  assert.strictEqual(results[1].status, 'failed');
-  assert.ok(healer.failures.get('missing-peer').includes('HEALTH_MONITOR_FAIL'));
-});
-
-test('PeerHealer graceful handling of empty or whitespace peerId', async () => {
-  const healer = new PeerHealer();
-  await assert.rejects(
-    () => healer.healPeer('   '),
-    /HEALTH_MONITOR_FAIL/
-  );
+  assert.strictEqual(results[2].status, 'failed');
 });

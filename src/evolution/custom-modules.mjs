@@ -188,6 +188,9 @@ export class CustomModuleManager {
     if (!MODULE_ID_RE.test(cleanId)) {
       throw makeAccessError('id module không hợp lệ', 'INVALID_MODULE_ID', 400);
     }
+    if (typeof enabled !== 'boolean') {
+      throw makeAccessError('enabled phải là boolean', 'INVALID_INPUT', 400);
+    }
     const manifestPath = assertInsideCustomModulesDir(this.customModulesDir, path.join(cleanId, 'module.json'));
     if (!fs.existsSync(manifestPath)) {
       throw makeAccessError(`Không tìm thấy module ${cleanId}`, 'MODULE_NOT_FOUND', 404);
