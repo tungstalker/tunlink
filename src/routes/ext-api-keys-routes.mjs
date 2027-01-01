@@ -16,6 +16,15 @@ async function forwardOwnerPeer(ctx, res, ownerNodeId, peerPath, fetchOpts, { sa
   return { handled: false, r, data };
 }
 
+function normalizeRouteError(err) {
+  const msg = typeof err?.message === 'string' ? err.message : 'Internal Server Error';
+  if (/not found|không tìm thấy/i.test(msg)) return { status: 404, code: 'KEY_NOT_FOUND', error: 'Không tìm thấy API Key.' };
+  if (/trống|invalid|không hợp lệ|bắt buộc|max length|oversized/i.test(msg)) return { status: 400, code: 'INVALID_KEY_REQUEST', error: msg };
+  if (/conflict|trùng|already exists/i.test(msg)) return { status: 409, code: 'KEY_CONFLICT', error: msg };
+  if (/unauthorized|forbidden|token/i.test(msg)) return { status: 403, code: 'FORBIDDEN', error: 'Không có quyền thao tác API Key.' };
+  return { status: 500, code: 'INTERNAL_ERROR', error: 'Lỗi hệ thống xử lý API Key.' };
+}
+
 async function syncSwarmKeyIfNeeded(ctx, key, id) {
   if (key?.scopeType === 'swarm') {
     const rec = ctx.externalApi.exportKeyRecordForSync(id);
@@ -50,6 +59,10 @@ export async function handleExtApiKeysRoutes(req, res, ctx = {}) {
 
   if (req.method === 'POST' && pathname === '/api/ext-api/keys') {
     const body = await readJsonBody(req).catch(() => ({}));
+    if (body && typeof body === 'object' && body.name && typeof body.name === 'string' && body.name.length > 256) {
+      sendJson(res, 400, { ok: false, code: 'INVALID_KEY_REQUEST', error: 'Tên API Key quá dài (tối đa 256 ký tự).' });
+      return true;
+    }
     const scopeType = body.scopeType === 'swarm' ? 'swarm' : 'machine';
     const targetNodeId = scopeType === 'machine' ? String(body.targetNodeId || config.nodeId).trim() : config.nodeId;
     const endpoints = await buildExternalApiEndpoints(req);
@@ -110,6 +123,10 @@ export async function handleExtApiKeysRoutes(req, res, ctx = {}) {
     const suffixMatch = pathname.slice('/api/ext-api/keys/'.length).match(/^(.+)\/(toggle|rename|routing|target|rotate|reveal|test)$/);
     if (!suffixMatch) return false;
     const id = decodeURIComponent(suffixMatch[1]);
+    if (!id || typeof id !== 'string' || id.length > 128) {
+      sendJson(res, 400, { ok: false, code: 'INVALID_KEY_REQUEST', error: 'ID API Key không hợp lệ.' });
+      return true;
+    }
     const action = suffixMatch[2];
     const body = await readJsonBody(req).catch(() => ({}));
     const ownerNodeId = String(body.ownerNodeId || '').trim();
@@ -171,7 +188,8 @@ export async function handleExtApiKeysRoutes(req, res, ctx = {}) {
         const { m, baseUrl, model } = resolveKeyBaseAndModel(endpoints, out.key);
         sendJson(res, 200, { ok: true, ...out, snippets: buildIntegrationSnippets({ baseUrl, apiKey: out.secret, model, scopeType: out.key.scopeType, nodeName: m?.nodeName || out.key.targetNodeName || config.nodeName }) });
       } catch (err) {
-        sendJson(res, 404, { ok: false, error: err.message });
+        const norm = normalizeRouteError(err);
+        sendJson(res, norm.status, { ok: false, code: norm.code, error: norm.error });
       }
       return true;
     }

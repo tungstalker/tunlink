@@ -161,3 +161,48 @@ test('ContributorReviewQueue: submit, list, and review proposals lifecycle', () 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('ContributorReviewQueue: handles missing, empty, and corrupt queue files gracefully', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-queue-edge-'));
+  try {
+    const filePath = path.join(tmpDir, CONTRIBUTOR_PROPOSALS_FILENAME);
+    
+    // 1. Missing file -> loads as empty array
+    let queue = new ContributorReviewQueue({ dataDir: tmpDir });
+    assert.equal(queue.listProposals().counts.total, 0);
+
+    // 2. Corrupt JSON file -> quarantined/reset to empty array instead of throwing
+    fs.writeFileSync(filePath, '{invalid json payload...', 'utf8');
+    queue = new ContributorReviewQueue({ dataDir: tmpDir });
+    assert.equal(queue.listProposals().counts.total, 0);
+
+    // 3. Valid JSON with non-array proposals -> safe fallback
+    fs.writeFileSync(filePath, JSON.stringify({ proposals: "not-an-array" }), 'utf8');
+    queue = new ContributorReviewQueue({ dataDir: tmpDir });
+    assert.equal(queue.listProposals().counts.total, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('ContributorReviewQueue: enforces MAX_STORED_PROPOSALS eviction cap strictly at boundary', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-queue-cap-'));
+  try {
+    const queue = new ContributorReviewQueue({ dataDir: tmpDir });
+    // Submit MAX_STORED_PROPOSALS + 5 entries
+    for (let i = 0; i < 105; i++) {
+      queue.submitProposal({
+        title: `Proposal number ${i}`,
+        contributor: `user-${i}`,
+        affectedFiles: [`custom-modules/file-${i}.mjs`]
+      });
+    }
+    const list = queue.listProposals();
+    assert.equal(list.proposals.length, 100);
+    // Newest proposal (104) should be at the front, oldest accepted (5) should remain, (0-4) evicted
+    assert.equal(list.proposals[0].title, 'Proposal number 104');
+    assert.equal(list.proposals[99].title, 'Proposal number 5');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -1,6 +1,17 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import { classifyFileTier, evaluateChangedFilesPolicy } from '../../src/evolution/tier-policy.mjs';
+import { classifyFileTier, classifyEvolutionTier, normalizeRepoPath, evaluateChangedFilesPolicy } from '../../src/evolution/tier-policy.mjs';
+
+test('normalizeRepoPath and isDomainModulePath handle diverse inputs', () => {
+  assert.equal(normalizeRepoPath('src/routing/index.mjs'), 'src/routing/index.mjs');
+  assert.equal(normalizeRepoPath('./src/auth.mjs'), 'src/auth.mjs');
+  assert.equal(normalizeRepoPath(''), '');
+});
+
+test('classifyEvolutionTier alias matches classifyFileTier', () => {
+  assert.equal(classifyEvolutionTier, classifyFileTier);
+  assert.deepEqual(classifyEvolutionTier('src/auth.mjs'), classifyFileTier('src/auth.mjs'));
+});
 
 test('classifyFileTier handles edge cases', () => {
   assert.deepEqual(classifyFileTier(), {
