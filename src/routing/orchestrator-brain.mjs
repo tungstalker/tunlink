@@ -108,6 +108,17 @@ export function scoreCandidateBrain(candidate, { ledger = null, taskType = 'gene
   return Number((tierScore + speedBonus + nativeUnifiedBonus + taskBonus - loadPenalty).toFixed(2));
 }
 
+export function validateProviderBinary(engine, binaryPath = '') {
+  const eng = String(engine || '').trim().toLowerCase();
+  const p = String(binaryPath || '').trim();
+  if (!p) return true;
+  try {
+    return fs.existsSync(p);
+  } catch {
+    return false;
+  }
+}
+
 export function extractBrainCandidates(nodes = [], { aliasStore = null, ledger = null } = {}) {
   const candidates = [];
   for (const n of Array.isArray(nodes) ? nodes : []) {
@@ -121,10 +132,14 @@ export function extractBrainCandidates(nodes = [], { aliasStore = null, ledger =
     const slots = Array.isArray(n.fact_sheet?.compute_slots) ? n.fact_sheet.compute_slots : [];
     const seen = new Set();
 
-    const push = ({ engine, model, slot_id = '', slot_kind = '', slot_vram_gb = 0, is_active_splash_model = false, tok_per_sec = 0 }) => {
+    const push = ({ engine, model, slot_id = '', slot_kind = '', slot_vram_gb = 0, is_active_splash_model = false, tok_per_sec = 0, binary_path = '' }) => {
       const m = String(model || '').trim();
-      const eng = String(engine || '').trim().toLowerCase();
+      let eng = String(engine || '').trim().toLowerCase();
       if (!m || !eng) return;
+      if (binary_path && !validateProviderBinary(eng, binary_path)) {
+        eng = 'none';
+      }
+      if (eng === 'none') return;
       const key = `${nodeId}::${eng}::${m.toLowerCase()}`;
       if (seen.has(key)) return;
       seen.add(key);

@@ -4,7 +4,8 @@ import {
   pruneProjectsWithMissingFolders,
   dedupeAndPruneEmptyConversations,
   detectRelatedProjectForConversation,
-  formatRelativeShortTime
+  formatRelativeShortTime,
+  executeChatLifecycleTurn
 } from '../../src/orchestrator/chat-lifecycle-helpers.mjs';
 
 describe('pruneProjectsWithMissingFolders', () => {
@@ -354,5 +355,39 @@ describe('formatRelativeShortTime', () => {
 
   it('handles future timestamps as now', () => {
     assert.equal(formatRelativeShortTime(NOW + 60000, NOW), 'now');
+  });
+});
+
+describe('executeChatLifecycleTurn', () => {
+  it('should execute task function successfully', async () => {
+    const res = await executeChatLifecycleTurn(async () => 'ok');
+    assert.equal(res.success, true);
+    assert.equal(res.result, 'ok');
+    assert.equal(res.error, null);
+  });
+
+  it('should reject invalid task function', async () => {
+    await assert.rejects(
+      () => executeChatLifecycleTurn('not-a-func'),
+      { code: 'ERR_INVALID_TASK' }
+    );
+  });
+
+  it('should handle task timeout', async () => {
+    const res = await executeChatLifecycleTurn(
+      () => new Promise((resolve) => setTimeout(resolve, 200)),
+      { timeoutMs: 50 }
+    );
+    assert.equal(res.success, false);
+    assert.equal(res.error.code, 'ERR_CHAT_TIMEOUT');
+  });
+
+  it('should handle already aborted signal', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    await assert.rejects(
+      () => executeChatLifecycleTurn(async () => 'ok', { signal: controller.signal }),
+      { code: 'ERR_CHAT_ABORTED' }
+    );
   });
 });
