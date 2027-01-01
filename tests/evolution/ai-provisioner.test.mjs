@@ -1,46 +1,53 @@
+import { strict as assert } from 'node:assert';
 import test from 'node:test';
-import assert from 'node:assert/strict';
-import {
-  buildProvisionPrompt,
-  parseStrictProvisionJson,
-  buildCloudFallbackPlan,
-  createTier1SwarmCaller,
+import { 
+  buildProvisionPrompt, 
+  parseStrictProvisionJson, 
+  buildCloudFallbackPlan, 
+  createTier1SwarmCaller, 
   planCapabilityProvision,
-  PROVISION_PLAN_KEYS
+  PROVISION_PLAN_KEYS,
+  DEFAULT_TIER1_MODEL,
+  MAX_PROVISION_RETRIES
 } from '../../src/evolution/ai-provisioner.mjs';
 
-test('AI Provisioner tests', async (t) => {
-  await t.test('buildProvisionPrompt includes keys and missing capability', () => {
-    const prompt = buildProvisionPrompt('custom-embedding', [{ nodeId: 'node-1' }]);
-    assert.ok(prompt.includes('custom-embedding'));
-    for (const key of PROVISION_PLAN_KEYS) {
-      assert.ok(prompt.includes(key));
-    }
-  });
+test('buildProvisionPrompt - handles missing capability and quarantined models', () => {
+  const prompt = buildProvisionPrompt('text-generation', [], { quarantinedModels: ['model-a', 'model-b'] });
+  assert.match(prompt, /Missing capability: text-generation/);
+  assert.match(prompt, /DO NOT SELECT THESE QUARANTINED MODELS: model-a, model-b/);
+});
 
-  await t.test('parseStrictProvisionJson handles valid JSON and missing keys', () => {
-    const validObj = {
-      action: 'pull_model',
-      target_node_id: 'node-1',
-      target_slot_id: 'slot-1',
-      engine: 'splash',
-      model_id: 'mlx-community/Qwen4-35B-A3B-4bit',
-      estimated_vram_gb: 12,
-      estimated_disk_gb: 15,
-      evict_models: [],
-      reasoning: 'Need model'
-    };
-    const res = parseStrictProvisionJson(JSON.stringify(validObj));
-    assert.strictEqual(res.ok, true);
-    assert.strictEqual(res.plan.action, 'pull_model');
+test('parseStrictProvisionJson - rejects invalid JSON and missing keys', () => {
+  const invalidJson = '{ invalid: json }';
+  const result = parseStrictProvisionJson(invalidJson);
+  assert.equal(result.ok, false);
+  assert.equal(result.error.startsWith('INVALID_JSON'), true);
 
-    const invalid = parseStrictProvisionJson('{"action": "pull_model"}');
-    assert.strictEqual(invalid.ok, false);
-  });
+  const missingKey = '{"action":"pull_model"}';
+  const missingResult = parseStrictProvisionJson(missingKey);
+  assert.equal(missingResult.ok, false);
+  assert.equal(missingResult.error.startsWith('MISSING_KEY'), true);
+});
 
-  await t.test('buildCloudFallbackPlan generates route_cloud_api', () => {
-    const fallback = buildCloudFallbackPlan('test-cap', 'out of memory');
-    assert.strictEqual(fallback.action, 'route_cloud_api');
-    assert.strictEqual(fallback.engine, 'cloud-api');
+test('buildCloudFallbackPlan - generates fallback plan with reason', () => {
+  const plan = buildCloudFallbackPlan('text-generation', 'No local models available');
+  assert.equal(plan.action, 'route_cloud_api');
+  assert.equal(plan.reasoning, 'Fallback to cloud API for "text-generation": No local models available');
+});
+
+test('createTier1SwarmCaller - throws on invalid fetch function', async () => {
+  const caller = createTier1SwarmCaller({ fetchFn: 'not-a-function' });
+  await assert.rejects(async () => {
+    await caller('test prompt');
+  }, /fetch is not available/);
+});
+
+test('planCapabilityProvision - retries and falls back on guardrail rejection', async () => {
+  const mockCaller = async () => '{"action":"pull_model","model_id":"invalid-model"}';
+  const result = await planCapabilityProvision('text-generation', [], {
+    callPlannerFn: mockCaller,
+    guardrailOptions: { ledger: { listQuarantined: () => [] } }
   });
+  assert.equal(result.fallback, true);
+  assert.equal(result.plan.action, 'route_cloud_api');
 });

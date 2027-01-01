@@ -99,6 +99,7 @@
 
   let activeFetchRequestId = 0;
   let activeFetchPromise = null;
+  let currentAbortController = null;
 
   async function fetchState() {
     const currentRequestId = ++activeFetchRequestId;
@@ -106,11 +107,18 @@
     if (activeFetchPromise && currentRequestId === activeFetchRequestId) {
       return activeFetchPromise;
     }
+    if (currentAbortController) {
+      try { currentAbortController.abort(); } catch {}
+    }
+    currentAbortController = new AbortController();
+    const signal = currentAbortController.signal;
+
     activeFetchPromise = (async () => {
       try {
         const resp = await fetch(`/api/routing/orchestrator?profile=${encodeURIComponent(pid)}`, {
           cache: 'no-store',
-          headers: getProfileHeaders(pid)
+          headers: getProfileHeaders(pid),
+          signal
         });
         if (currentRequestId !== activeFetchRequestId) return null;
         if (!resp.ok) {
@@ -129,12 +137,14 @@
           }
         }
       } catch (err) {
+        if (err && err.name === 'AbortError') return null;
         if (currentRequestId === activeFetchRequestId) {
           renderLabel({ fallbackText: 'Mất kết nối định tuyến' });
         }
       } finally {
         if (currentRequestId === activeFetchRequestId) {
           activeFetchPromise = null;
+          currentAbortController = null;
         }
       }
       return null;
@@ -151,6 +161,10 @@
 
     const pop = el('div', 'tl-brain-pop');
     pop.appendChild(el('h4', '', '🧠 Chọn Não điều phối AI'));
+    if (!data || !data.ok) {
+      const errBanner = el('div', 'tl-brain-warn', '⚠️ Không thể tải danh sách não. Vui lòng thử lại.');
+      pop.appendChild(errBanner);
+    }
 
     const modeDefs = [
       ['auto', 'Tự động (Auto)', 'Xếp theo tier model + tok/s thực tế (không theo raw VRAM)'],
@@ -230,7 +244,14 @@
       saveBtn.setAttribute('aria-busy', 'true');
       const origText = saveBtn.textContent;
       saveBtn.textContent = 'Đang lưu...';
-      const [manual_node_id, manual_engine, manual_model_id] = String(select.value || '').split('|||');
+      const rawVal = String(select.value || '').trim();
+      if (selectedMode === 'manual' && (!rawVal || rawVal === '|||')) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = origText;
+        saveBtn.removeAttribute('aria-busy');
+        return;
+      }
+      const [manual_node_id, manual_engine, manual_model_id] = rawVal.split('|||');
       try {
         const pid = getActiveProfileId();
         const hdrs = Object.assign({ 'Content-Type': 'application/json' }, getProfileHeaders(pid));
