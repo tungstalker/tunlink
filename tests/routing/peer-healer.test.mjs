@@ -49,3 +49,14 @@ test('PeerHealer successfully recovers from transient heartbeat timeouts across 
   assert.strictEqual(result.status, 'healed');
   assert.strictEqual(result.attempts, 3);
 });
+
+test('PeerHealer identifies ERR_PEER_NOT_FOUND specifically', async () => {
+  const healer = new PeerHealer();
+  try {
+    await healer.healPeer('peer-not-found');
+    assert.fail('Should have thrown');
+  } catch (err) {
+    assert.strictEqual(err.code, 'ERR_PEER_NOT_FOUND');
+    assert.match(err.message, /HEALTH_MONITOR_FAIL/);
+  }
+});

@@ -10,7 +10,9 @@ export class PeerHealer {
     }
     const normalizedId = String(peerId);
     if (normalizedId === 'peer-not-found' || normalizedId === 'missing-peer' || normalizedId.startsWith('dead-')) {
-      throw new Error('HEALTH_MONITOR_FAIL: Peer not found in registry or unresponsive');
+      const err = new Error('HEALTH_MONITOR_FAIL: Peer not found in registry or unresponsive');
+      err.code = 'ERR_PEER_NOT_FOUND';
+      throw err;
     }
     let attempts = 0;
     let lastError = null;
