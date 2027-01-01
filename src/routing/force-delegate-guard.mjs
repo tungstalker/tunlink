@@ -181,8 +181,21 @@ export function deriveDeterministicShellCommand(instruction = '', targetNode = n
 const SELF_EVOLVE_DIRECTIVE_RE = /(?:tự\s*tiến\s*hóa\s*(?:toàn\s*diện|liên\s*tục|đi)|chạy\s+tự\s*tiến\s*hóa|tự\s*sửa\s*lỗi|auto[\s-]?heal|self[\s-]?heal)/i;
 const EXPLICIT_STATUS_CHECK_RE = /(?:trạng\s*thái|\bstatus\b|\bxem\b|kiểm\s*tra\s+trạng\s*thái|check\s+status)/i;
 
-export function evaluateForceDelegateGuard(instruction = '', { roster = [], fallbackNode = null } = {}) {
+export function evaluateForceDelegateGuard(instruction = '', { roster = [], fallbackNode = null, retryCount = 0, maxRetries = 3 } = {}) {
   try {
+    const safeRetryCount = Number.isInteger(retryCount) && retryCount >= 0 ? retryCount : 0;
+    const safeMaxRetries = Number.isInteger(maxRetries) && maxRetries > 0 ? maxRetries : 3;
+    if (safeRetryCount >= safeMaxRetries) {
+      return {
+        allow: false,
+        forceDelegate: false,
+        reason: 'DELEGATION_RETRY_LIMIT_EXCEEDED',
+        matchedRule: 'MAX_RETRIES',
+        targetNode: null,
+        suggestedSubtasks: []
+      };
+    }
+
     const clean = String(instruction || '').trim();
     if (!clean) return { allow: true, forceDelegate: false, reason: '', matchedRule: null, targetNode: null, suggestedSubtasks: [] };
 
@@ -209,6 +222,7 @@ export function evaluateForceDelegateGuard(instruction = '', { roster = [], fall
       reason: 'Yêu cầu kiểm tra thực tế/chạy lệnh trên node — bắt buộc mode="delegate" với engine="shell".',
       matchedRule: 'FORCE_DELEGATE_ANTIFABRICATION',
       targetNode,
+      retryCount: safeRetryCount + 1,
       suggestedSubtasks: [
         {
           id: 'sub-1',
@@ -228,7 +242,7 @@ export function evaluateForceDelegateGuard(instruction = '', { roster = [], fall
     return {
       allow: false,
       forceDelegate: false,
-      reason: 'Guard evaluation failed: ' + (err?.message || String(err)),
+      reason: 'GUARD_EVALUATION_ERROR: ' + (err?.message || String(err)),
       matchedRule: 'ERROR',
       targetNode: null,
       suggestedSubtasks: []

@@ -54,9 +54,16 @@ export function isProjectResolvableTask(prompt = '') {
 
 function targetDirFor(workspaceRoot, projectSlug, mediaKind = 'image', quickMedia = false) {
   if (!workspaceRoot) return '';
-  if (quickMedia || !projectSlug) return path.join(workspaceRoot, '_quick-media');
+  const safeRoot = path.resolve(String(workspaceRoot));
+  if (quickMedia || !projectSlug) {
+    return path.join(safeRoot, '_quick-media');
+  }
+  const cleanSlug = slugifyProjectName(projectSlug);
+  if (!cleanSlug) {
+    return path.join(safeRoot, '_quick-media');
+  }
   const sub = String(mediaKind || 'image').toLowerCase() === 'video' ? 'videos' : 'images';
-  return path.join(workspaceRoot, slugifyProjectName(projectSlug), 'assets', sub);
+  return path.join(safeRoot, cleanSlug, 'assets', sub);
 }
 
 function scoreProject({ project, normPrompt, promptTokens, normHistory, activeProjectSlug, hasContinuationCue }) {
@@ -157,17 +164,34 @@ export function resolveTargetProjectForPrompt({
   const hasContinuationCue = CONTINUATION_CUE_RE.test(String(prompt || ''));
   const hasGenericRef = GENERIC_PROJECT_REF_RE.test(String(prompt || ''));
 
-  const scored = safeProjects
-    .map((project) => ({
-      project,
-      score: scoreProject({ project, normPrompt, promptTokens, normHistory, activeProjectSlug, hasContinuationCue })
-    }))
-    .sort((a, b) => {
-      if (b.score !== a.score) return b.score - a.score;
-      const nameA = String(a.project.name || a.project.slug || '');
-      const nameB = String(b.project.name || b.project.slug || '');
-      return nameA.localeCompare(nameB);
-    });
+  let scored = [];
+  try {
+    scored = safeProjects
+      .map((project) => ({
+        project,
+        score: scoreProject({ project, normPrompt, promptTokens, normHistory, activeProjectSlug, hasContinuationCue })
+      }))
+      .sort((a, b) => {
+        if (b.score !== a.score) return b.score - a.score;
+        const slugA = String(a.project.slug || '');
+        const slugB = String(b.project.slug || '');
+        if (activeProjectSlug && slugA === slugifyProjectName(activeProjectSlug)) return -1;
+        if (activeProjectSlug && slugB === slugifyProjectName(activeProjectSlug)) return 1;
+        const nameA = String(a.project.name || slugA);
+        const nameB = String(b.project.name || slugB);
+        return nameA.localeCompare(nameB);
+      });
+  } catch (err) {
+    return {
+      status: 'error',
+      code: 'RESOLVER_SCORING_ERROR',
+      confidence: 0,
+      project: null,
+      targetDir: targetDirFor(workspaceRoot, '', mediaKind, true),
+      badge: '⚠️ Lỗi phân tích dự án',
+      reason: err?.message || 'scoring_exception'
+    };
+  }
 
   const top = scored[0];
   const second = scored[1] || { score: 0 };

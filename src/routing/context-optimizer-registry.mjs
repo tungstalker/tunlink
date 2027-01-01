@@ -224,23 +224,28 @@ export class ContextOptimizerRegistry {
   }
 
   get(id) {
-    if (id === undefined || id === null) {
-      throw new Error('Context optimizer registry get() requires a valid provider identifier string.');
-    }
+    if (id === undefined || id === null) return null;
     const clean = normalizeOptimizerProviderId(id, '');
-    if (!clean) {
-      throw new Error('Context optimizer registry get() received an empty or invalid provider identifier.');
-    }
-    const adapter = this._adapters.get(clean);
-    if (!adapter) {
-      throw new Error('Unknown context optimizer provider id: ' + String(id));
-    }
-    return adapter;
+    if (!clean) return null;
+    return this._adapters.get(clean) || null;
   }
 
   has(id) {
     const clean = normalizeOptimizerProviderId(id, '');
     return clean ? this._adapters.has(clean) : false;
+  }
+
+  evictStale(maxEntries = 100) {
+    if (this._adapters.size <= maxEntries) return 0;
+    const keys = Array.from(this._adapters.keys());
+    let evicted = 0;
+    for (const key of keys) {
+      if (key !== 'rem-graph' && key !== 'none' && this._adapters.size > maxEntries) {
+        this._adapters.delete(key);
+        evicted += 1;
+      }
+    }
+    return evicted;
   }
 
   list() {

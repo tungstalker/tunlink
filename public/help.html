@@ -13,7 +13,11 @@
     <div class="hp-brand">🙋 <strong>Cần người dùng hỗ trợ</strong>
       <span class="hp-sub">Swarm tự làm tối đa trước khi gọi bạn. Hỗ trợ dán câu trả lời hoặc prompt từ AI ngoài để Swarm tự chạy tiếp.</span>
     </div>
-    <div class="hp-actions">
+    <div class="hp-actions" style="display:flex;align-items:center;gap:10px;">
+      <div id="hp-system-status" class="hp-sys-status" style="font-size:0.75rem;padding:4px 8px;background:rgba(15,23,42,0.6);border:1px solid var(--border);border-radius:6px;color:#94a3b8;display:flex;align-items:center;gap:6px;">
+        <span id="hp-status-dot" style="width:8px;height:8px;border-radius:50%;background:#38bdf8;display:inline-block;"></span>
+        <span id="hp-status-text">Swarm: Đang kiểm tra hệ thống...</span>
+      </div>
       <button type="button" id="btn-hp-refresh" class="hp-btn hp-btn-ghost" data-state="idle" aria-disabled="false" onclick="if(window.loadHelpRequests)window.loadHelpRequests();">🔄 Làm mới</button>
     </div>
   </header>
@@ -23,6 +27,8 @@
       <button type="button" id="btn-hp-tab-done" class="hp-tab" data-hp-tab="done" role="tab" aria-selected="false" aria-controls="hp-list" data-state="idle" aria-disabled="false">✅ Đã hoàn thành <span class="hp-count" id="hp-count-done">0</span></button>
     </nav>
     <div id="hp-toast" class="hp-toast hidden" role="status" aria-live="polite"></div>
+    <div id="hp-inline-error" class="hp-error-banner hidden" role="alert" style="margin-bottom:12px;padding:10px 14px;background:rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.3);border-radius:8px;color:#fca5a5;font-size:0.85rem;display:none;"></div>
+    <div id="hp-inline-success" class="hp-success-banner hidden" role="status" style="margin-bottom:12px;padding:10px 14px;background:rgba(34,197,94,0.12);border:1px solid rgba(34,197,94,0.3);border-radius:8px;color:#86efac;font-size:0.85rem;display:none;"></div>
     <section id="hp-list" class="hp-list" data-state="idle" aria-busy="false"></section>
   </main>
   <div id="hp-arch-auth-modal" class="hidden" role="dialog" aria-modal="true" style="position:fixed;inset:0;z-index:99998;display:flex;align-items:center;justify-content:center;background:rgba(2,6,23,0.72);backdrop-filter:blur(4px);padding:16px;">
@@ -62,5 +68,55 @@
   <script src="/help.js"></script>
   <script src="/workspace-tabs-bar.js"></script>
   <script src="/detachable-tabs.js"></script>
+  <script>
+    document.addEventListener('DOMContentLoaded', async () => {
+      const statusDot = document.getElementById('hp-status-dot');
+      const statusText = document.getElementById('hp-status-text');
+      const errBanner = document.getElementById('hp-inline-error');
+      
+      try {
+        const res = await fetch('/api/metrics');
+        if (!res.ok) throw new Error('Không thể tải metrics: ' + res.status);
+        const data = await res.json();
+        const orchestratorActive = data.orchestratorActive || data.active || true;
+        const peerHealerStatus = data.peerHealer || data.healerStatus || 'active';
+        
+        if (statusText && statusDot) {
+          statusText.textContent = `Swarm: ${orchestratorActive ? 'Hoạt động' : 'Tạm dừng'} | Healer: ${peerHealerStatus}`;
+          statusDot.style.background = orchestratorActive ? '#22c55e' : '#f59e0b';
+        }
+      } catch (err) {
+        if (statusText && statusDot) {
+          statusText.textContent = 'Swarm: Trạng thái lỗi cục bộ';
+          statusDot.style.background = '#ef4444';
+        }
+        if (errBanner) {
+          errBanner.textContent = 'Lỗi kết nối metrics: ' + err.message;
+          errBanner.style.display = 'block';
+        }
+      }
+
+      // Harden form submission wiring and button states
+      document.addEventListener('submit', (e) => {
+        const form = e.target;
+        if (form && (form.id === 'hp-arch-auth-form' || form.matches('.hp-submit-form'))) {
+          const submitBtn = form.querySelector('button[type="submit"]');
+          if (submitBtn) {
+            submitBtn.disabled = true;
+            submitBtn.setAttribute('aria-disabled', 'true');
+            submitBtn.dataset.state = 'submitting';
+            const oldText = submitBtn.textContent;
+            submitBtn.textContent = 'Đang xử lý...';
+            setTimeout(() => {
+              submitBtn.disabled = false;
+              submitBtn.setAttribute('aria-disabled', 'false');
+              submitBtn.dataset.state = 'idle';
+              submitBtn.textContent = oldText;
+            }, 8000);
+          }
+        }
+      });
+    });
+  </script>
 </body>
 </html>

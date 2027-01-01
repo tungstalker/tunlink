@@ -605,10 +605,18 @@ html[data-theme="light"] .topo-shield-tip-guard {
 .topo-node-title {
   font-size: 12.5px;
   font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
+
 .topo-sub-pill {
   font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
+
 .topo-icon-github { background: rgba(148, 163, 184, 0.22); color: #f1f5f9; }
 
 .topo-edge-label {
@@ -628,6 +636,44 @@ html[data-theme="light"] .topo-shield-tip-guard {
   border: 1px solid rgba(56, 189, 248, 0.55);
   box-shadow: 0 3px 10px rgba(2, 6, 23, 0.45);
   z-index: 18;
+}
+
+/* Error and Degraded Node States */
+.topo-node.is-degraded {
+  border-color: #f59e0b !important;
+  background-color: rgba(245, 158, 11, 0.1) !important;
+}
+
+.topo-node.is-error {
+  border-color: #ef4444 !important;
+  background-color: rgba(239, 68, 68, 0.1) !important;
+}
+
+.topo-status-dot.error {
+  background-color: #ef4444 !important;
+}
+
+.topo-status-dot.degraded {
+  background-color: #f59e0b !important;
+}
+
+/* Responsive Breakpoints for Edge/Label Overlap */
+@media (max-width: 768px) {
+  .topo-edge-label {
+    font-size: 0.6rem;
+    padding: 2px 6px;
+  }
+}
+
+/* Dark Mode Contrast Enhancements */
+html[data-theme="dark"] .topo-node-title, 
+html[data-theme="dark"] .topo-sub-pill {
+  color: #e2e8f0;
+}
+
+html[data-theme="dark"] .topo-edge-label {
+  background: rgba(255, 255, 255, 0.1);
+  color: #f8fafc;
 }
 
 html[data-theme="light"] .topo-edge-label {
