@@ -159,6 +159,15 @@ export function runEvolutionAutoGate(options = {}) {
     maxLoc = DOMAIN_MAX_LOC,
     requireBoundaryScript = false
   } = opts;
+  if (options !== null && typeof options !== 'object') {
+    return {
+      ok: false,
+      decision: 'INVALID_OPTIONS',
+      tier: 'unknown',
+      checks: {},
+      summary: 'Invalid options: must be an object.'
+    };
+  }
   const safeChangedFiles = Array.isArray(changedFiles) ? changedFiles : [];
   const policy = evaluateChangedFilesPolicy(safeChangedFiles, { actor });
 

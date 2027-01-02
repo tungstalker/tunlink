@@ -192,3 +192,9 @@ test('auto-gate: runSmokeAndTargetedTests handles non-array testFiles input robu
   });
   assert.equal(typeof res.ok, 'boolean');
 });
+
+test('auto-gate: runEvolutionAutoGate handles non-object options input robustly', () => {
+  const res = runEvolutionAutoGate('invalid-options-string');
+  assert.equal(res.ok, false);
+  assert.equal(res.decision, 'INVALID_OPTIONS');
+});

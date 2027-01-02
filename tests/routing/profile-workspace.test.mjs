@@ -68,3 +68,13 @@ test('normalizeProfileWorkspace handles large memory profiles and recent project
   assert.equal(res.activeProjectSlug, 'project-0');
   assert.equal(res.recentProjects.length, 20);
 });
+
+test('normalizeProfileWorkspace handles null profileId', () => {
+  const result = normalizeProfileWorkspace({}, { profileId: null });
+  assert.strictEqual(result.error, 'Invalid or missing profile ID');
+});
+
+test('sanitizeProfileIdForPath handles non-string inputs', () => {
+  assert.strictEqual(sanitizeProfileIdForPath(null), 'default');
+  assert.strictEqual(sanitizeProfileIdForPath(123), '123');
+});

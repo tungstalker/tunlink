@@ -23,6 +23,31 @@ const STOP_WORDS = new Set([
   '16', '9', '1', '4', '3', 'ngan', 'giay', 'buoi', 'toi', 'sang', 'chieu'
 ]);
 
+export async function fetchWithRetry(url, options = {}, retries = 3, delayMs = 100) {
+  let lastError = null;
+  for (let attempt = 1; attempt <= retries; attempt++) {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), options.timeout || 5000);
+      const response = await fetch(url, {
+        ...options,
+        signal: controller.signal
+      });
+      clearTimeout(timeoutId);
+      if (!response.ok && attempt < retries) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+      }
+      return response;
+    } catch (err) {
+      lastError = err;
+      if (attempt < retries) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs * Math.pow(2, attempt - 1)));
+      }
+    }
+  }
+  throw lastError || new Error('fetchWithRetry failed after max retries');
+}
+
 function normalizeText(raw = '') {
   if (typeof raw !== 'string') {
     if (raw === null || raw === undefined) return '';

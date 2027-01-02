@@ -109,7 +109,7 @@ function normalizeRecentProjects(list) {
 }
 
 export function normalizeProfileWorkspace(raw = {}, { profileId = 'default', dataDir = '', fallback = null } = {}) {
-  if (!profileId) {
+  if (!profileId || (typeof profileId !== 'string' && typeof profileId !== 'number')) {
     return {
       error: 'Invalid or missing profile ID',
       workspaceRoot: null,
