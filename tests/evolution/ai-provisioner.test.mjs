@@ -152,3 +152,67 @@ test('planCapabilityProvision - handles missing capability object structure', as
   assert.equal(result.ok, true);
   assert.match(calledPrompt, /custom-cap/);
 });
+
+test('buildProvisionPrompt throws on null or undefined missingCapability', () => {
+  assert.throws(() => buildProvisionPrompt(null, []), /missingCapability cannot be null or undefined/);
+  assert.throws(() => buildProvisionPrompt(undefined, []), /missingCapability cannot be null or undefined/);
+});
+
+test('buildProvisionPrompt generates prompt with quarantined models and feedback', () => {
+  const prompt = buildProvisionPrompt('embedding', [{ id: 'node-1' }], {
+    rejectionFeedback: 'VRAM exceeded',
+    quarantinedModels: ['bad-model-1']
+  });
+  assert.ok(prompt.includes('embedding'));
+  assert.ok(prompt.includes('bad-model-1'));
+  assert.ok(prompt.includes('VRAM exceeded'));
+});
+
+test('parseStrictProvisionJson handles empty or invalid json', () => {
+  const resEmpty = parseStrictProvisionJson('');
+  assert.strictEqual(resEmpty.ok, false);
+  assert.strictEqual(resEmpty.error, 'EMPTY_PLANNER_OUTPUT');
+
+  const resInvalid = parseStrictProvisionJson('{ bad json');
+  assert.strictEqual(resInvalid.ok, false);
+  assert.ok(resInvalid.error.startsWith('INVALID_JSON'));
+
+  const resArray = parseStrictProvisionJson('[1, 2, 3]');
+  assert.strictEqual(resArray.ok, false);
+  assert.strictEqual(resArray.error, 'INVALID_JSON: expected JSON object');
+});
+
+test('parseStrictProvisionJson validates required keys and numbers', () => {
+  const partialObj = JSON.stringify({ action: 'pull_model' });
+  const resPartial = parseStrictProvisionJson(partialObj);
+  assert.strictEqual(resPartial.ok, false);
+  assert.ok(resPartial.error.startsWith('MISSING_KEY'));
+
+  const validObj = {
+    action: 'pull_model',
+    target_node_id: 'node-1',
+    target_slot_id: 'slot-1',
+    engine: 'ollama',
+    model_id: 'qwen:latest',
+    estimated_vram_gb: 'not-a-number',
+    estimated_disk_gb: 10,
+    evict_models: [],
+    reasoning: 'Need embedding'
+  };
+  const resNum = parseStrictProvisionJson(JSON.stringify(validObj));
+  assert.strictEqual(resNum.ok, false);
+  assert.ok(resNum.error.startsWith('INVALID_NUMERIC_ESTIMATE'));
+
+  validObj.estimated_vram_gb = 4;
+  const resValid = parseStrictProvisionJson(JSON.stringify(validObj));
+  assert.strictEqual(resValid.ok, true);
+  assert.strictEqual(resValid.plan.estimated_vram_gb, 4);
+});
+
+test('buildCloudFallbackPlan constructs correct fallback plan', () => {
+  const fallback = buildCloudFallbackPlan('code-gen', 'Out of memory');
+  assert.strictEqual(fallback.action, 'route_cloud_api');
+  assert.strictEqual(fallback.engine, 'cloud-api');
+  assert.ok(fallback.reasoning.includes('code-gen'));
+  assert.ok(fallback.reasoning.includes('Out of memory'));
+});

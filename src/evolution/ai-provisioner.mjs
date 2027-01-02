@@ -24,6 +24,7 @@ export function buildProvisionPrompt(missingCapability, swarmFactSheets, { rejec
   if (missingCapability == null) {
     throw new Error('missingCapability cannot be null or undefined');
   }
+  const safeFactSheets = Array.isArray(swarmFactSheets) ? swarmFactSheets : [];
   const quarantinedBlock = Array.isArray(quarantinedModels) && quarantinedModels.length > 0
     ? `\nDO NOT SELECT THESE QUARANTINED MODELS: ${quarantinedModels.join(', ')}\n`
     : '';
@@ -36,7 +37,7 @@ export function buildProvisionPrompt(missingCapability, swarmFactSheets, { rejec
     'Allowed actions: "pull_model", "load_model", "install_engine_and_pull", "route_cloud_api".',
     'Hard rules: only use storage with allow_models=true and >=20GB free headroom; keep estimated_vram_gb <= 85% of discrete GPU vram_total_gb or <= 75% of Apple Silicon unified_ram vram_total_gb; use only whitelisted registries (Ollama official or HF orgs like Qwen/, mlx-community/, Systran/).',
     `Missing capability: ${typeof missingCapability === 'string' ? missingCapability : JSON.stringify(missingCapability)}`,
-    `Swarm fact sheets: ${JSON.stringify(swarmFactSheets)}`,
+    `Swarm fact sheets: ${JSON.stringify(safeFactSheets)}`,
     quarantinedBlock,
     feedbackBlock
   ].join('\n');
