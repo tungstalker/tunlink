@@ -67,6 +67,7 @@
   }
 
   function render(state) {
+    if (!document || typeof document.getElementById !== 'function') return;
     const valEl = document.getElementById('stat-optimizer');
     const toggleEl = document.getElementById('kpi-optimizer-toggle');
     const optState = state?.optimizer_state || null;
@@ -242,10 +243,12 @@
     actions.appendChild(saveBtn);
     pop.appendChild(actions);
 
-    const rect = anchor.getBoundingClientRect();
-    pop.style.top = `${Math.min(window.innerHeight - 280, rect.bottom + 8)}px`;
-    pop.style.left = `${Math.max(12, Math.min(window.innerWidth - 330, rect.left))}px`;
-    document.body.appendChild(pop);
+    const rect = anchor && typeof anchor.getBoundingClientRect === 'function' ? anchor.getBoundingClientRect() : { bottom: 100, left: 100 };
+    const winH = typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 800;
+    const winW = typeof window !== 'undefined' && window.innerWidth ? window.innerWidth : 1200;
+    pop.style.top = `${Math.min(winH - 280, rect.bottom + 8)}px`;
+    pop.style.left = `${Math.max(12, Math.min(winW - 330, rect.left))}px`;
+    if (document && document.body) document.body.appendChild(pop);
     popoverEl = pop;
   }
 

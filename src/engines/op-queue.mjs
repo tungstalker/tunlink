@@ -58,7 +58,11 @@ export function createEngineOpQueue({ maxHistory = 200 } = {}) {
     }
   };
 
-  const enqueue = ({ nodeId, opType, idempotencyKey = '', payload = {}, runFn }) => {
+  const enqueue = (operation) => {
+    if (!operation || typeof operation !== 'object' || Array.isArray(operation)) {
+      throw new TypeError('Thiếu nodeId khi xếp hàng engine op.');
+    }
+    const { nodeId, opType, idempotencyKey = '', payload = {}, runFn } = operation;
     const nid = String(nodeId || '').trim();
     const otype = String(opType || 'unknown').trim();
     const ikey = String(idempotencyKey || '').trim().slice(0, 128);

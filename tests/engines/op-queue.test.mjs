@@ -88,3 +88,41 @@ test('EngineOpQueue - listOps filtering and limit', async () => {
   const n1Ops = queue.listOps('n1', 10);
   assert.ok(n1Ops.every((o) => o.node_id === 'n1'));
 });
+
+test('EngineOpQueue - input validation guards', () => {
+  const queue = createEngineOpQueue();
+
+  assert.throws(() => queue.enqueue(), TypeError, /Thiếu nodeId/);
+  assert.throws(() => queue.enqueue(1000), TypeError, /Thiếu nodeId/);
+  assert.throws(() => queue.enqueue(null), TypeError, /Thiếu nodeId/);
+  assert.throws(() => queue.enqueue('node-1'), TypeError, /Thiếu nodeId/);
+  assert.throws(() => queue.enqueue([]), TypeError, /Thiếu nodeId/);
+  assert.throws(
+    () => queue.enqueue({ runFn: async () => ({ ok: true }) }),
+    Error,
+    /Thiếu nodeId/
+  );
+  assert.throws(
+    () => queue.enqueue({ nodeId: 'node-1' }),
+    Error,
+    /Thiếu runFn/
+  );
+
+  const accepted = queue.enqueue({
+    nodeId: 'node-1',
+    opType: 'sync',
+    runFn: async () => ({ ok: true })
+  });
+  const beforeRejections = queue.listOps();
+  assert.equal(beforeRejections.length, 1);
+  assert.equal(beforeRejections[0].op_id, accepted.op_id);
+
+  assert.throws(() => queue.enqueue(1000), TypeError, /Thiếu nodeId/);
+  assert.throws(() => queue.enqueue(null), TypeError, /Thiếu nodeId/);
+  assert.throws(
+    () => queue.enqueue({ nodeId: 'node-2' }),
+    Error,
+    /Thiếu runFn/
+  );
+  assert.deepEqual(queue.listOps(), beforeRejections);
+});
