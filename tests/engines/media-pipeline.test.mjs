@@ -88,7 +88,7 @@ test('buildWan22I2vWorkflow constructs video workflow', () => {
 });
 
 test('resolveFfmpegBinary falls back to default ffmpeg string', () => {
-  const bin = resolveFfmpegBinary({ dataDir: '/nonexistent' });
+  const bin = resolveFfmpegBinary({ dataDir: '/nonexistent', fsMod: { existsSync: () => false } });
   assert.equal(bin, 'ffmpeg');
 });
 

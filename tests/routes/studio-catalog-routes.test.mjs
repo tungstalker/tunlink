@@ -143,7 +143,7 @@ test('POST /api/studio/tool-benchmarks/run returns 400 when readJsonBody throws'
   assert.equal(resData.body.error, 'Invalid JSON body');
 });
 
-test('POST /api/studio/tool-benchmarks/run returns 400 when toolId is missing', async () => {
+test('POST /api/studio/tool-benchmarks/run runs all installed benchmarks when toolId is omitted', async () => {
   const { req, res, ctx, getResult } = createMockContext({
     pathname: '/api/studio/tool-benchmarks/run'
   });
@@ -152,9 +152,8 @@ test('POST /api/studio/tool-benchmarks/run returns 400 when toolId is missing', 
   const handled = await handleStudioCatalogRoutes(req, res, ctx);
   assert.equal(handled, true);
   const resData = getResult();
-  assert.equal(resData.status, 400);
-  assert.equal(resData.body.ok, false);
-  assert.equal(resData.body.error, 'Thiếu tham số toolId.');
+  assert.equal(resData.status, 200);
+  assert.equal(resData.body.ok, true);
 });
 
 test('POST /api/studio/tool-benchmarks/rate returns 400 when toolId is missing', async () => {

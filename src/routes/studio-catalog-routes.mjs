@@ -65,12 +65,12 @@ export async function handleStudioCatalogRoutes(req, res, ctx = {}) {
     try {
       const body = await readJsonBody(req);
       const cleanId = String(body?.toolId || '').trim().toLowerCase();
-      if (!cleanId) {
-        sendJson(res, 400, { ok: false, error: 'Thiếu tham số toolId.' });
-        return true;
+      if (cleanId) {
+        const result = await runToolBenchmark(cleanId, { dataDir });
+        sendJson(res, 200, { ok: true, result, leaderboard: getBestToolByCategory(dataDir) });
+      } else {
+        sendJson(res, 200, await runAllInstalledBenchmarks({ dataDir }));
       }
-      const result = await runToolBenchmark(cleanId, { dataDir });
-      sendJson(res, 200, { ok: true, result, leaderboard: getBestToolByCategory(dataDir) });
     } catch (err) {
       sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi benchmark công cụ.' });
     }
