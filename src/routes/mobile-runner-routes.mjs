@@ -158,9 +158,14 @@ export async function handleMobileRunnerRoutes(req, res, ctx = {}) {
     }
     if (method === 'POST' && pathname === `${MOBILE_RUNNER_API_PREFIX}/start`) {
       const body = await (ctx.readJsonBody ? ctx.readJsonBody(req).catch(() => ({})) : Promise.resolve({}));
+      const portNum = body && body.port !== undefined ? Number(body.port) : undefined;
+      if (portNum !== undefined && (Number.isNaN(portNum) || portNum < 1 || portNum > 65535)) {
+        sendJson(res, 400, { ok: false, code: 'INVALID_PORT', error: 'Cổng port không hợp lệ (1-65535).' });
+        return true;
+      }
       const out = await mobileRunner.startStudio({
-        port: body?.port,
-        requestedDevices: body?.requestedDevices
+        port: portNum,
+        requestedDevices: Array.isArray(body?.requestedDevices) ? body.requestedDevices : (body?.requestedDevices ? [body.requestedDevices] : undefined)
       });
       const statusCode = out.ok
         ? 200
@@ -176,10 +181,20 @@ export async function handleMobileRunnerRoutes(req, res, ctx = {}) {
     }
     if (method === 'POST' && pathname === `${MOBILE_RUNNER_API_PREFIX}/run`) {
       const body = await (ctx.readJsonBody ? ctx.readJsonBody(req).catch(() => ({})) : Promise.resolve({}));
+      const scenarioPath = String(body?.scenarioPath || '').trim();
+      if (!scenarioPath) {
+        sendJson(res, 400, { ok: false, code: 'MISSING_SCENARIO_PATH', error: 'Thiếu tham số scenarioPath bắt buộc.' });
+        return true;
+      }
+      const timeoutMs = body?.timeoutMs !== undefined ? Number(body.timeoutMs) : undefined;
+      if (timeoutMs !== undefined && (Number.isNaN(timeoutMs) || timeoutMs < 0)) {
+        sendJson(res, 400, { ok: false, code: 'INVALID_TIMEOUT', error: 'TimeoutMs không hợp lệ.' });
+        return true;
+      }
       const out = await mobileRunner.runScenario({
-        scenarioPath: body?.scenarioPath || '',
-        outDir: body?.outDir || '',
-        timeoutMs: body?.timeoutMs
+        scenarioPath,
+        outDir: String(body?.outDir || ''),
+        timeoutMs
       });
       sendJson(res, out.ok ? 200 : 400, out);
       return true;

@@ -241,3 +241,12 @@ test('buildWorklogIncidentPromptBlock handles null or empty worklog gracefully',
   assert.strictEqual(buildWorklogIncidentPromptBlock(null), '');
   assert.strictEqual(buildWorklogIncidentPromptBlock({ list: () => [] }), '');
 });
+
+test('prompt-builder additional defensive guard tests for edge cases', () => {
+  const direct = buildDirectSystemPrompt({ nodeName: 'NodeX', instruction: '', projectId: null });
+  assert.strictEqual(typeof direct, 'string');
+  const tokensNull = estimateTextTokens(null);
+  assert.strictEqual(tokensNull, 0);
+  const feedbackEmpty = extractFeedbackTagsFromReply('');
+  assert.deepStrictEqual(feedbackEmpty, []);
+});

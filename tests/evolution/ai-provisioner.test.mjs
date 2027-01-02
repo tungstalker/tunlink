@@ -112,3 +112,29 @@ test('createTier1SwarmCaller - uses resolveBrainFn when targetNodeId missing', a
   const out = await caller('prompt');
   assert.equal(out, 'planned');
 });
+
+test('createTier1SwarmCaller - handles ask non-ok and failure response cleanly', async () => {
+  const mockFetch = async (url) => {
+    if (String(url).includes('/api/ai-bus/roster')) {
+      return { ok: true, json: async () => ({ roster: [{ nodeId: 'n1', online: true, platform: 'darwin', splashModels: ['m1'] }] }) };
+    }
+    return { ok: false, status: 400 };
+  };
+  const caller = createTier1SwarmCaller({ fetchFn: mockFetch });
+  await assert.rejects(async () => {
+    await caller('hello');
+  }, /Swarm ask failed: HTTP 400/);
+});
+
+test('createTier1SwarmCaller - handles ask ok=false response cleanly', async () => {
+  const mockFetch = async (url) => {
+    if (String(url).includes('/api/ai-bus/roster')) {
+      return { ok: true, json: async () => ({ roster: [{ nodeId: 'n1', online: true, platform: 'darwin', splashModels: ['m1'] }] }) };
+    }
+    return { ok: true, json: async () => ({ ok: false, error: 'Model busy' }) };
+  };
+  const caller = createTier1SwarmCaller({ fetchFn: mockFetch });
+  await assert.rejects(async () => {
+    await caller('hello');
+  }, /Model busy/);
+});
