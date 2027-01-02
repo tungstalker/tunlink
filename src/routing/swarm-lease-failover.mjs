@@ -84,6 +84,9 @@ export class SwarmLeaseFailover {
   }
 
   acquire(memberId) {
+    if (memberId === null || memberId === undefined) {
+      throw new Error('SwarmLeaseFailover: memberId must be a non-empty string');
+    }
     if (typeof memberId !== 'string' || !memberId.trim()) {
       throw new Error('SwarmLeaseFailover: memberId must be a non-empty string');
     }

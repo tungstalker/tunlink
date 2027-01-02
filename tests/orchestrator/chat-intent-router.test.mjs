@@ -142,3 +142,17 @@ test('formatLiveSwarmStatusReply handles non-object snapshot input', () => {
   assert.ok(typeof res === 'string');
   assert.ok(res.includes('Trạng thái Swarm trực tiếp'));
 });
+
+test('classifyChatIntent handles null and malformed options defensively', () => {
+  const res1 = classifyChatIntent(null, null);
+  assert.strictEqual(res1.kind, 'direct_chat');
+  assert.strictEqual(res1.reason, 'null-or-undefined-input');
+
+  const res2 = classifyChatIntent('Hello swarm', { mode: 'invalid', roster: null });
+  assert.strictEqual(res2.kind, 'direct_chat');
+});
+
+test('resolvePreferredBrainLead handles malformed config gracefully', () => {
+  const res = resolvePreferredBrainLead(null);
+  assert.strictEqual(res.isBrain, false);
+});

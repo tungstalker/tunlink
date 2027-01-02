@@ -1,7 +1,7 @@
 import { parseModelContextLimit } from '../routing/index.mjs';
 
 export function extractRosterNodeMaxContext(node = {}) {
-  if (!node || typeof node !== 'object') return 0;
+  if (!node || typeof node !== 'object' || Array.isArray(node)) return 0;
   if (node.online === false || node.healthMonitorFailed === true || node.status === 'HEALTH_MONITOR_FAIL') return 0;
   const st = String(node.hostSensor?.node_state || node.node_state || 'READY').trim().toUpperCase();
   if (st === 'DRAINED' || st === 'OFFLINE') return 0;
@@ -55,6 +55,7 @@ export function extractRosterNodeMaxContext(node = {}) {
 }
 
 export function inferContextWindowForLead(options = {}) {
+  if (!options || typeof options !== 'object' || Array.isArray(options)) options = {};
   const leadAi = options?.leadAi ?? null;
   const roster = options?.roster ?? [];
   const config = options?.config ?? {};

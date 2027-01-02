@@ -185,3 +185,9 @@ test('SwarmLeaseFailover circuit breaker opens after 3 failures and resets after
   });
   assert.strictEqual(trippedRes.error, 'circuit_breaker_open');
 });
+
+test('SwarmLeaseFailover handles null and undefined acquire inputs cleanly', () => {
+  const swarm = new SwarmLeaseFailover();
+  assert.throws(() => swarm.acquire(null), /memberId must be a non-empty string/);
+  assert.throws(() => swarm.acquire(undefined), /memberId must be a non-empty string/);
+});

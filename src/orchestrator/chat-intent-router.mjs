@@ -117,17 +117,18 @@ function resolveEngineForNodeModel(node, requestedEngine = '', requestedModel = 
 }
 
 export function classifyChatIntent(text, options = {}) {
-  const opts = (options && typeof options === 'object') ? options : {};
-  const mode = opts.mode !== undefined ? opts.mode : 'auto';
-  const roster = Array.isArray(opts.roster) ? opts.roster : [];
-  if (text === null || text === undefined) {
-    return {
-      kind: 'direct_chat',
-      reason: 'null-or-undefined-input',
-      shouldSkipPlanner: true,
-      preferOrchestratorBrain: true
-    };
-  }
+  try {
+    const opts = (options && typeof options === 'object') ? options : {};
+    const mode = opts.mode !== undefined ? opts.mode : 'auto';
+    const roster = Array.isArray(opts.roster) ? opts.roster : [];
+    if (text === null || text === undefined) {
+      return {
+        kind: 'direct_chat',
+        reason: 'null-or-undefined-input',
+        shouldSkipPlanner: true,
+        preferOrchestratorBrain: true
+      };
+    }
   const rawText = (typeof text === 'string' || typeof text === 'number') ? String(text) : '';
   if (rawText.length > 50000) {
     return {
@@ -209,6 +210,14 @@ export function classifyChatIntent(text, options = {}) {
     shouldSkipPlanner: true,
     preferOrchestratorBrain: true
   };
+  } catch (err) {
+    return {
+      kind: 'direct_chat',
+      reason: 'classification-error-fallback',
+      shouldSkipPlanner: true,
+      preferOrchestratorBrain: true
+    };
+  }
 }
 
 export function resolvePreferredBrainLead(config = {}) {

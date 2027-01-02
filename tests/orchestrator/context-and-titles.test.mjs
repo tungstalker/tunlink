@@ -141,3 +141,15 @@ test('buildCleanHeuristicTitle and sanitizeGeneratedTitle custom maxLen boundari
   assert.ok(shortTitle.length <= 15);
   assert.strictEqual(sanitizeGeneratedTitle('Title: Automated microservice orchestration with distributed workers', { maxLen: 20 }).length <= 20, true);
 });
+
+test('extractRosterNodeMaxContext handles non-objects safely', () => {
+  assert.equal(extractRosterNodeMaxContext(null), 0);
+  assert.equal(extractRosterNodeMaxContext(undefined), 0);
+  assert.equal(extractRosterNodeMaxContext('invalid'), 0);
+  assert.equal(extractRosterNodeMaxContext([]), 0);
+});
+
+test('inferContextWindowForLead handles non-object options safely', () => {
+  const res = inferContextWindowForLead(null);
+  assert.equal(typeof res, 'number');
+});
