@@ -129,6 +129,16 @@ export class SwarmContinuousOrchestrator {
       return { ...base, ...p, running: false, activeBrains: [], stats: { ...base.stats, ...(p?.stats || {}) }, recentEvents: Array.isArray(p?.recentEvents) ? p.recentEvents.slice(0, 30) : [] };
     } catch { return base; }
   }
+
+  async _safeCall(fn, fallback = null) {
+    try {
+      const res = await fn();
+      return res !== undefined ? res : fallback;
+    } catch (err) {
+      this._logEvent(String(err?.message || err));
+      return fallback;
+    }
+  }
   _save() { if (this.storePath) { this.state.updatedAt = this.nowFn().toISOString(); atomicWriteJson(this.storePath, this.state); } }
   _logEvent(msg) { this.state.recentEvents.unshift({ at: this.nowFn().toISOString(), msg: String(msg || '').slice(0, 180) }); if (this.state.recentEvents.length > 30) this.state.recentEvents.length = 30; }
 

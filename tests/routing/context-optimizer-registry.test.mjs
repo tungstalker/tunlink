@@ -335,3 +335,32 @@ test('ContextOptimizerRegistry resolveEffective handles HEALTH_MONITOR_FAIL erro
   assert.equal(res.active, true);
   assert.equal(res.provider, 'rem-graph');
 });
+
+// ── Rem-graph fallback and malformed config resilience tests ────────────────
+
+test('ContextOptimizerRegistry handles malformed and incomplete rem-graph configuration safely', () => {
+  const reg = new ContextOptimizerRegistry([], {
+    probeRemGraphFn: () => ({ available: false, reason: 'MALFORMED_ENDPOINT_OR_BINARY' })
+  });
+  const result = reg.resolveEffective(
+    { enabled: true, provider: 'rem-graph', mode: 'token_saver' },
+    { logger: { warn: () => {} } }
+  );
+  assert.equal(result.active, false);
+  assert.equal(result.provider, 'none');
+  assert.equal(result.fallbackReason, 'MALFORMED_ENDPOINT_OR_BINARY');
+  assert.ok(result.warning);
+});
+
+test('ContextOptimizerRegistry handles missing rem-graph executable with clean fallback to none', () => {
+  const reg = new ContextOptimizerRegistry([], {
+    probeRemGraphFn: () => ({ available: false, reason: 'REMGRAPH_NOT_INSTALLED' })
+  });
+  const result = reg.resolveEffective(
+    { enabled: true, provider: 'remgraph', mode: 'standard' },
+    { logger: { warn: () => {} } }
+  );
+  assert.equal(result.active, false);
+  assert.equal(result.provider, 'none');
+  assert.equal(result.fallbackReason, 'REMGRAPH_NOT_INSTALLED');
+});

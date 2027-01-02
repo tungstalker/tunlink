@@ -149,3 +149,47 @@ test('SwarmContinuousOrchestrator handles invalid project path', async () => {
   assert.strictEqual(result.ok, false);
   assert.strictEqual(result.code, 'PROJECT_PATH_MISSING');
 });
+
+import os from 'node:os';
+test('resolveBrainNodes filters and ranks correctly', () => {
+  const nodes = [
+    { nodeId: 'node-android', platform: 'android', online: true },
+    { nodeId: 'node-mobile', deviceType: 'mobile', online: true },
+    { nodeId: 'node-splash', splashAvailable: true, models: ['splash-35b'], online: true, vramGb: 24 },
+    { nodeId: 'node-ollama', ollamaAvailable: true, models: ['llama3:8b'], online: true }
+  ];
+  const resolved = resolveBrainNodes(nodes, ['node-ollama']);
+  assert.equal(resolved.length, 1);
+  assert.equal(resolved[0].nodeId, 'node-ollama');
+});
+
+test('parseDiscoveredIssuesJson extracts and sanitizes valid json issues', () => {
+  const raw = '```json\n[{"file":"src/ui/app.mjs","line":10,"message":"Missing handler","priority":"P1"}]\n```';
+  const issues = parseDiscoveredIssuesJson(raw, ['src/ui/app.mjs']);
+  assert.equal(issues.length, 1);
+  assert.equal(issues[0].file, 'src/ui/app.mjs');
+  assert.equal(issues[0].priority, 'P1');
+});
+
+test('SwarmContinuousOrchestrator handles empty config and initialization gracefully', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-swarm-test-'));
+  const orch = new SwarmContinuousOrchestrator({
+    dataDir: tmp,
+    rootDir: tmp,
+    getConfig: () => ({ nodeId: 'hub-1' }),
+    getLinkedNodes: () => [],
+    sleepFn: async (ms) => {}
+  });
+
+  const status = orch.getStatus();
+  assert.equal(status.ok, true);
+  assert.equal(status.running, false);
+
+  const pauseRes = orch.pause();
+  assert.equal(pauseRes.paused, true);
+
+  // Test start with non-existent path returns failure gracefully
+  const startRes = await orch.start24x7({ projectPath: path.join(tmp, 'non-existent') });
+  assert.equal(startRes.ok, false);
+  assert.equal(startRes.code, 'PROJECT_PATH_MISSING');
+});
