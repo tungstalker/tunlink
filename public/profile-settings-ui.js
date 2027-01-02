@@ -10,6 +10,7 @@
   let lastState = null;
 
   function ensureStyles() {
+    if (!document || typeof document.getElementById !== 'function') return;
     if (document.getElementById('tl-opt-picker-style')) return;
     const s = document.createElement('style');
     s.id = 'tl-opt-picker-style';
@@ -40,6 +41,7 @@
   }
 
   function el(tag, cls, text) {
+    if (!document || typeof document.createElement !== 'function') return null;
     const n = document.createElement(tag);
     if (cls) n.className = cls;
     if (text !== undefined && text !== null) n.textContent = String(text);

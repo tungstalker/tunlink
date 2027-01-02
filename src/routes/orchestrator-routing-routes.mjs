@@ -62,14 +62,17 @@ export async function handleOrchestratorRoutingRoutes(req, res, ctx = {}) {
       return true;
     }
     const taskType = String(ctx.url?.searchParams?.get('taskType') || 'general').trim();
+    const rawConfig = settingsStore 
+      ? (settingsStore.getSettings(profileId)?.orchestrator_brain || store?.getConfig?.() || { mode: 'balanced' })
+      : (store?.getConfig?.() || { mode: 'balanced' });
     const state = typeof ctx.resolveOrchestratorBrainState === 'function'
       ? await ctx.resolveOrchestratorBrainState(null, taskType, profileId)
       : {
-          config: settingsStore ? settingsStore.getSettings(profileId).orchestrator_brain : store.getConfig(),
+          config: rawConfig,
           resolved: null,
           candidates: []
         };
-    sendJson(res, 200, { ok: true, profile_id: profileId, ...state });
+    sendJson(res, 200, { ok: true, profile_id: profileId, config: rawConfig, ...state });
     return true;
   }
 

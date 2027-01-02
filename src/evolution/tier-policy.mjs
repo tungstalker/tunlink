@@ -32,7 +32,7 @@ const LAYER1_SET = new Set([...LAYER1_FROZEN_KERNEL, ...LAYER1_SECURITY_FILES]);
 const CODE_PATH_RE = /^(?:src|hub|ledger|scripts)\/.+\.(?:mjs|js|cjs)$/i;
 
 export function normalizeRepoPath(filePath = '') {
-  if (filePath === null || filePath === undefined) return '';
+  if (filePath === null || filePath === undefined || typeof filePath !== 'string' && typeof filePath !== 'number') return '';
   return String(filePath)
     .trim()
     .replace(/\\/g, '/')
