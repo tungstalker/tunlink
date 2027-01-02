@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { filterFallbackRoster, buildAiRoster } from '../../src/orchestrator/roster-helpers.mjs';
+import { filterFallbackRoster, buildAiRoster, normalizePlannedEngine, localEngineRuntimeAvailable, localEngineModelFor, listEnabledLocalEngines } from '../../src/orchestrator/roster-helpers.mjs';
 
 test('filterFallbackRoster handles empty roster and online status', () => {
   const roster = [
@@ -41,4 +41,27 @@ test('buildAiRoster maps nodes and calculates metrics safely', () => {
   assert.equal(aiRoster[0].nodeId, 'self-1');
   assert.equal(aiRoster[0].vramGb, 24);
   assert.ok(aiRoster[0].capabilities);
+});
+
+test('normalizePlannedEngine normalizes various engine aliases correctly', () => {
+  assert.equal(normalizePlannedEngine('ollama'), 'local-ai');
+  assert.equal(normalizePlannedEngine('SPLASH'), 'splash');
+  assert.equal(normalizePlannedEngine('unknown-custom'), 'unknown-custom');
+});
+
+test('localEngineRuntimeAvailable and localEngineModelFor handle missing or null nodes safely', () => {
+  assert.equal(localEngineRuntimeAvailable(null, 'ollama'), false);
+  assert.equal(localEngineModelFor(null, 'ollama'), '');
+});
+
+test('listEnabledLocalEngines filters enabled engines according to node capabilities', () => {
+  const node = {
+    preferredLocalEngine: 'auto',
+    ollamaAvailable: true,
+    models: ['llama3:8b'],
+    localEngines: { ollama: true }
+  };
+  const enabled = listEnabledLocalEngines(node);
+  assert.ok(Array.isArray(enabled));
+  assert.ok(enabled.some(e => e.key === 'ollama'));
 });

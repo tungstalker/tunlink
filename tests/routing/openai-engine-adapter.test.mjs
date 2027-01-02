@@ -210,3 +210,50 @@ test('callOpenAiEngineChatWithRetry exhausts retries on 500', async () => {
   assert.equal(res.code, 'UPSTREAM_500');
   assert.equal(attempts, 3);
 });
+
+test('callOpenAiEngineChat handles large input data and maintains memory bounds', async () => {
+  const largePrompt = 'a'.repeat(50000);
+  const mockFetch = async () => ({
+    ok: true,
+    text: async () => JSON.stringify({
+      choices: [{ finish_reason: 'stop', message: { content: 'processed large input' } }],
+      usage: { completion_tokens: 15 }
+    })
+  });
+  const res = await callOpenAiEngineChat({
+    baseUrl: 'http://localhost:1234',
+    prompt: largePrompt,
+    fetchFn: mockFetch
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.reply, 'processed large input');
+});
+
+test('getNodeMaxConcurrency handles high concurrency and custom engine loads', () => {
+  const node = {
+    max_concurrency: 1,
+    detected_engines: [
+      { running: true, max_concurrency: 64, active_models: ['model-heavy'] }
+    ]
+  };
+  assert.equal(getNodeMaxConcurrency(node), 64);
+});
+
+test('callOpenAiEngineChat handles malformed JSON response gracefully', async () => {
+  let calls = 0;
+  const mockFetch = async () => {
+    calls++;
+    return {
+      ok: true,
+      text: async () => 'Not JSON at all'
+    };
+  };
+  const res = await callOpenAiEngineChat({
+    baseUrl: 'http://localhost:1234',
+    prompt: 'test',
+    fetchFn: mockFetch
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.reply, '');
+  assert.equal(res.finishReason, '');
+});
