@@ -52,3 +52,22 @@ test('handleMemoryEntriesRoutes should handle POST /api/memory/config', async ()
   const result = await handleMemoryEntriesRoutes(req, res, ctx);
   assert.strictEqual(result, true);
 });
+
+test('handleMemoryEntriesRoutes should handle DELETE /api/memory/:id fallback', async () => {
+  const req = { method: 'DELETE' };
+  const res = {};
+  const ctx = {
+    pathname: '/api/memory/123',
+    localMemory: {
+      deleteMemory: (id) => ({ ok: true, id }),
+      getPublicState: () => ({ count: 0 })
+    },
+    sendJson: (res, status, data) => {
+      assert.strictEqual(status, 200);
+      assert.strictEqual(data.id, '123');
+      assert.strictEqual(data.ok, true);
+    }
+  };
+  const result = await handleMemoryEntriesRoutes(req, res, ctx);
+  assert.strictEqual(result, true);
+});

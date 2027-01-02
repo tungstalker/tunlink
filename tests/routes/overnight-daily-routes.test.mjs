@@ -73,3 +73,47 @@ test('handleOvernightDailyRoutes handles custom-modules list', async () => {
   assert.equal(payload.ok, true);
   assert.equal(payload.modules.length, 1);
 });
+
+test('handleOvernightDailyRoutes handles POST /api/daily-tasks/overnight/run', async () => {
+  const req = { method: 'POST', url: '/api/daily-tasks/overnight/run', headers: {} };
+  let status = 0;
+  let payload = null;
+  const ctrl = {
+    runNow: async (opts) => ({ ok: true, reason: opts.reason }),
+    getState: () => ({ running: false })
+  };
+  const ctx = {
+    phase: 'auth',
+    pathname: '/api/daily-tasks/overnight/run',
+    overnightDailyController: ctrl,
+    sendJson: (r, s, p) => { status = s; payload = p; return true; },
+    readJsonBody: async () => ({ force: true, reason: 'test_run' })
+  };
+  const handled = await handleOvernightDailyRoutes(req, {}, ctx);
+  assert.equal(handled, true);
+  assert.equal(status, 200);
+  assert.equal(payload.ok, true);
+  assert.equal(payload.reason, 'test_run');
+});
+
+test('handleOvernightDailyRoutes handles PATCH /api/daily-tasks/overnight', async () => {
+  const req = { method: 'PATCH', url: '/api/daily-tasks/overnight', headers: {} };
+  let status = 0;
+  let payload = null;
+  const ctrl = {
+    updateConfig: (body) => ({ ...body, updated: true }),
+    getState: () => ({ config: { mode: 'dev' } })
+  };
+  const ctx = {
+    phase: 'auth',
+    pathname: '/api/daily-tasks/overnight',
+    overnightDailyController: ctrl,
+    sendJson: (r, s, p) => { status = s; payload = p; return true; },
+    readJsonBody: async () => ({ mode: 'dev' })
+  };
+  const handled = await handleOvernightDailyRoutes(req, {}, ctx);
+  assert.equal(handled, true);
+  assert.equal(status, 200);
+  assert.equal(payload.updated, true);
+  assert.equal(payload.mode, 'dev');
+});
