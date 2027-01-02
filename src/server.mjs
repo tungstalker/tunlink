@@ -615,7 +615,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.527';
+let APP_VERSION = '5.25.528';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -15305,6 +15305,7 @@ async function handleRequestInner(req, res) {
       pathname.startsWith('/api/topology/') ||
       pathname.startsWith('/api/routing/') ||
       pathname.startsWith('/api/evolution/') ||
+      pathname === '/api/tunlink-dev/summary' ||
       pathname.startsWith('/api/daily-tasks/') ||
       pathname === '/api/custom-modules' ||
       pathname.startsWith('/api/custom-modules/') ||
@@ -15357,6 +15358,9 @@ async function handleRequestInner(req, res) {
       }
       if (!webCtx.ok && (pathname === '/api/mobile/reports' || pathname.startsWith('/api/mobile/reports/')) && (isMobileOrLocalAuthorized(req) || isSwarmPeerAuthorized(req))) {
         webCtx = { ok: true, isLocal: isLocalRequest(req), authMethod: 'mobile-or-peer', controlDenied: false };
+      }
+      if (!webCtx.ok && req.method === 'GET' && pathname === '/api/tunlink-dev/summary' && (isMobileOrLocalAuthorized(req) || isSwarmPeerAuthorized(req))) {
+        webCtx = { ok: true, isLocal: isLocalRequest(req), authMethod: 'mobile-or-peer-dev-summary', controlDenied: false };
       }
       if (
         !webCtx.ok
@@ -15516,6 +15520,7 @@ async function handleRequestInner(req, res) {
         || pathname === '/api/evolution/branch-proposals'
         || pathname === '/api/evolution/approve-branch'
         || pathname === '/api/evolution/reject-branch'
+        || pathname === '/api/tunlink-dev/summary'
         || pathname.startsWith('/api/daily-tasks/overnight');
       if (isEvoHubRoute && String(req.headers['x-tunlink-chat-proxy'] || '') !== '1' && String(req.headers['x-tunlink-evolution-local'] || '') !== '1') {
         const evoHostInfo = getSwarmHostProxyTarget();

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import test from 'node:test';
 import { fetchTunLinkDevSummary, handleTunLinkDevSummaryRoute } from '../src/routes/tunlink-dev-summary.mjs';
 
@@ -127,4 +128,11 @@ test('handleTunLinkDevSummaryRoute matches auth GET /api/tunlink-dev/summary onl
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test('server.mjs registers /api/tunlink-dev/summary in auth whitelist and isEvoHubRoute proxy', () => {
+  const src = fs.readFileSync(new URL('../src/server.mjs', import.meta.url), 'utf8');
+  assert.match(src, /pathname\.startsWith\('\/api\/evolution\/'\)\s*\|\|\s*pathname === '\/api\/tunlink-dev\/summary'/);
+  assert.match(src, /authMethod:\s*'mobile-or-peer-dev-summary'/);
+  assert.match(src, /const isEvoHubRoute =[\s\S]*?pathname === '\/api\/tunlink-dev\/summary'[\s\S]*?pathname\.startsWith\('\/api\/daily-tasks\/overnight'\)/);
 });
