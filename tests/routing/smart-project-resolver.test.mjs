@@ -177,3 +177,12 @@ test('resolveTargetProjectForPrompt handles HEALTH_MONITOR_FAIL and peer_not_fou
   assert.strictEqual(result2.status, 'quick_media');
   assert.strictEqual(result2.reason, 'peer_not_found_fallback');
 });
+
+test('resolveTargetProjectForPrompt handles additional edge cases robustly', () => {
+  const resEmpty = resolveTargetProjectForPrompt({ prompt: '', projects: [], workspaceRoot: '' });
+  assert.strictEqual(resEmpty.status, 'quick_media');
+  
+  const resNull = resolveTargetProjectForPrompt(undefined);
+  assert.strictEqual(resNull.status, 'quick_media');
+  assert.strictEqual(resNull.reason, 'no_profile_projects');
+});

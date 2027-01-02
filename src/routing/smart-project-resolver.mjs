@@ -46,14 +46,15 @@ function tokenize(raw = '') {
 }
 
 export function isProjectResolvableTask(prompt = '') {
-  const s = String(prompt || '').trim();
+  if (prompt === null || prompt === undefined) return false;
+  const s = String(prompt).trim();
   if (!s) return false;
   if (NON_PROJECT_SYSTEM_RE.test(s) && !RESOLVABLE_TASK_RE.test(s)) return false;
   return RESOLVABLE_TASK_RE.test(s);
 }
 
 function targetDirFor(workspaceRoot, projectSlug, mediaKind = 'image', quickMedia = false) {
-  if (!workspaceRoot) return '';
+  if (workspaceRoot === null || workspaceRoot === undefined || workspaceRoot === '') return '';
   const safeRoot = path.resolve(String(workspaceRoot));
   if (quickMedia || !projectSlug) {
     return path.join(safeRoot, '_quick-media');
@@ -105,7 +106,7 @@ function scoreProject({ project, normPrompt, promptTokens, normHistory, activePr
 }
 
 function normalizeResolverInput(opts = {}) {
-  if (!opts || typeof opts !== 'object') {
+  if (opts === null || opts === undefined || typeof opts !== 'object') {
     return {
       prompt: '',
       history: [],

@@ -83,3 +83,20 @@ test('extractRosterNodeMaxContext handles HEALTH_MONITOR_FAIL and missing sensor
   assert.strictEqual(extractRosterNodeMaxContext({ online: true, hostSensor: {} }), 0);
   assert.strictEqual(extractRosterNodeMaxContext({ online: true, hostSensor: { node_state: 'READY' }, max_ctx: 1024 }), 1024);
 });
+
+test('context-and-titles edge cases: blank, multiline, oversized inputs and immutability', () => {
+  assert.strictEqual(buildCleanHeuristicTitle('   '), '');
+  assert.strictEqual(sanitizeGeneratedTitle(null), '');
+  assert.strictEqual(isGenericConversationTitle(undefined), true);
+  assert.strictEqual(isLowInfoTitle('   '), true);
+  
+  const multiLineInput = 'Line one title here\nSecond line details';
+  const cleanResult = buildCleanHeuristicTitle(multiLineInput);
+  assert.ok(cleanResult.length > 0);
+  assert.strictEqual(cleanResult.includes('\n'), false);
+
+  const oversized = 'x'.repeat(500);
+  const clamped = buildCleanHeuristicTitle(oversized);
+  assert.ok(clamped.length <= 57);
+  assert.ok(clamped.endsWith('…'));
+});

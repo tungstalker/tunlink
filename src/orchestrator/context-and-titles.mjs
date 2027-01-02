@@ -150,11 +150,16 @@ const LOW_INFO_PHRASES = new Set([
 function clampAtWordBoundary(text, maxLen = 56) {
   const s = String(text || '').replace(/\s+/g, ' ').trim();
   if (!s) return '';
-  if (s.length <= maxLen) return s;
-  const slice = s.slice(0, maxLen).trimEnd();
+  const numericMaxLen = Number(maxLen);
+  const limit = Number.isFinite(numericMaxLen) && numericMaxLen > 0
+    ? Math.floor(numericMaxLen)
+    : 56;
+  if (s.length <= limit) return s;
+  const slice = s.slice(0, limit).trimEnd();
   const lastSpace = slice.lastIndexOf(' ');
-  const cut = lastSpace >= Math.floor(maxLen * 0.45) ? slice.slice(0, lastSpace).trimEnd() : slice;
-  return `${cut}…`;
+  const cut = lastSpace >= Math.floor(limit * 0.45) ? slice.slice(0, lastSpace).trimEnd() : slice;
+  const suffix = limit >= 2 ? '…' : '';
+  return `${cut.slice(0, Math.max(1, limit - suffix.length))}${suffix}`;
 }
 
 export function isGenericConversationTitle(title) {
@@ -215,7 +220,9 @@ export function buildCleanHeuristicTitle(rawText, { maxLen = 56 } = {}) {
 }
 
 export function sanitizeGeneratedTitle(rawText, { maxLen = 60 } = {}) {
-  const raw = String(rawText || '').trim();
+  const raw = (typeof rawText === 'string' || typeof rawText === 'number')
+    ? String(rawText).trim()
+    : '';
   if (!raw) return '';
   if (/^\s*[\[{]/.test(raw) || /^\s*(❌|Lỗi\s*:|Error\s*:)/i.test(raw)) return '';
 
