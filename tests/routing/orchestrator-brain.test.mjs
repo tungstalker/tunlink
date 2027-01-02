@@ -320,3 +320,89 @@ test('orchestrator brain selection explicitly excludes nodes with HEALTH_MONITOR
   assert.equal(res.node_id, 'node-good');
   assert.notEqual(res.node_id, 'node-bad');
 });
+
+test('orchestrator brain selection handles offline hub-relay entries and missing local models robustly', () => {
+  const nodes = [
+    {
+      nodeId: 'node-offline',
+      online: false,
+      fact_sheet: {
+        compute_slots: [
+          {
+            slot_id: 'gpu0',
+            kind: 'cuda',
+            engines: ['ollama'],
+            loaded_models: ['qwen2.5:7b'],
+            vram_total_gb: 16
+          }
+        ]
+      }
+    },
+    {
+      nodeId: 'node-modelless',
+      online: true,
+      fact_sheet: {
+        compute_slots: [
+          {
+            slot_id: 'gpu0',
+            kind: 'cuda',
+            engines: ['ollama'],
+            loaded_models: [],
+            vram_total_gb: 16
+          }
+        ]
+      }
+    },
+    {
+      nodeId: 'node-valid',
+      online: true,
+      fact_sheet: {
+        compute_slots: [
+          {
+            slot_id: 'gpu0',
+            kind: 'cuda',
+            engines: ['ollama'],
+            loaded_models: ['qwen2.5:7b-instruct-q4_K_M'],
+            vram_total_gb: 16
+          }
+        ]
+      }
+    }
+  ];
+
+  const res = selectOrchestratorBrain({
+    config: { mode: 'by_task', manual_node_id: '', manual_model_id: '', manual_engine: '' },
+    nodes,
+    taskType: 'reasoning'
+  });
+
+  assert.equal(res.node_id, 'node-valid');
+  assert.ok(res.score > 0);
+});
+
+test('orchestrator brain selection handles malformed peer metadata without crashing and returns controlled empty state', () => {
+  const nodes = [
+    null,
+    undefined,
+    {
+      nodeId: '',
+      online: true,
+      fact_sheet: null
+    },
+    {
+      nodeId: 'node-malformed',
+      online: true,
+      fact_sheet: { compute_slots: 'not-an-array' },
+      detected_engines: 'invalid'
+    }
+  ];
+
+  const res = selectOrchestratorBrain({
+    config: { mode: 'auto', manual_node_id: '', manual_model_id: '', manual_engine: '' },
+    nodes,
+    taskType: 'general'
+  });
+
+  assert.equal(res.node_id, null);
+  assert.ok(res.warning.length > 0);
+});

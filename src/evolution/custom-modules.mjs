@@ -69,9 +69,10 @@ export function validateCustomModuleManifest(raw = {}) {
 
 export function assertInsideCustomModulesDir(customModulesDir, targetPath) {
   const baseAbs = path.resolve(String(customModulesDir || CUSTOM_MODULES_DIR_NAME));
-  const targetAbs = path.resolve(baseAbs, String(targetPath || ''));
+  const rawTarget = String(targetPath || '');
+  const targetAbs = path.resolve(baseAbs, rawTarget);
   const rel = path.relative(baseAbs, targetAbs);
-  if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+  if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) || (rawTarget.includes('..') && (rel === '' || rel.startsWith('..')))) {
     throw makeAccessError(
       `Từ chối ghi ngoài vùng cách ly ${CUSTOM_MODULES_DIR_NAME}/`,
       'CUSTOM_MODULE_PATH_ESCAPE',

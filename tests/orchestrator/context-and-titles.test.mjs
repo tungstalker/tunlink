@@ -111,3 +111,27 @@ test('context-and-titles defensive handling for null/undefined inputs', () => {
   assert.strictEqual(sanitizeGeneratedTitle(null), '');
   assert.strictEqual(sanitizeGeneratedTitle(undefined), '');
 });
+
+test('inferContextWindowForLead handles missing parameters and external APIs robustly', () => {
+  const ctx1 = inferContextWindowForLead(null);
+  assert.equal(typeof ctx1, 'number');
+  assert.ok(ctx1 >= 8192);
+
+  const ctx2 = inferContextWindowForLead({ leadAi: { engine: 'external-api', model: 'claude-3-5-sonnet' } });
+  assert.equal(ctx2, 200000);
+
+  const ctx3 = inferContextWindowForLead({ leadAi: { engine: 'external-api', model: 'gemini-1.5-pro' } });
+  assert.equal(ctx3, 1048576);
+
+  const ctx4 = inferContextWindowForLead({ leadAi: { engine: 'local-ai', model: 'qwen3-7b' }, config: { ollamaNumCtx: 65536 } });
+  assert.equal(ctx4, 65536);
+
+  const titleClean = buildCleanHeuristicTitle('   Hello World this is a test title for heuristic building   ');
+  assert.ok(titleClean.length > 0);
+
+  const genericCheck = isGenericConversationTitle('new chat');
+  assert.equal(genericCheck, true);
+
+  const lowInfo = isLowInfoTitle('hello');
+  assert.equal(lowInfo, true);
+});

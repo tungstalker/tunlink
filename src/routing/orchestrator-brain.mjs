@@ -77,7 +77,7 @@ export function getLedgerTokPerSec(ledger, nodeId = '', modelId = '') {
 }
 
 export function scoreCandidateBrain(candidate, { ledger = null, taskType = 'general' } = {}) {
-  if (!candidate || candidate.online === false) return -Infinity;
+  if (!candidate || candidate.online === false || !String(candidate.model || '').trim()) return -Infinity;
   const hs = String(candidate.host_state || 'IDLE').trim().toUpperCase();
   if (BLOCKED_HOST_STATES.has(hs)) return -Infinity;
 
@@ -125,9 +125,10 @@ export function validateProviderBinary(engine, binaryPath = '') {
 export function extractBrainCandidates(nodes = [], { aliasStore = null, ledger = null } = {}) {
   const candidates = [];
   for (const n of Array.isArray(nodes) ? nodes : []) {
+    if (!n || typeof n !== 'object') continue;
     const statusVal = String(n.health_status || n.status || '').trim().toUpperCase();
     const isFailed = n.health_monitor_fail === true || statusVal === 'FAIL' || statusVal === 'HEALTH_MONITOR_FAIL' || statusVal === 'UNHEALTHY';
-    if (!n || n.online === false || isFailed) continue;
+    if (n.online === false || isFailed) continue;
     const nodeId = String(n.nodeId || n.node_id || '').trim();
     if (!nodeId) continue;
     const hostname = String(n.hostname || n.nodeName || nodeId).trim();

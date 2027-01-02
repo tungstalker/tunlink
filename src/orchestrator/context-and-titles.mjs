@@ -54,7 +54,11 @@ export function extractRosterNodeMaxContext(node = {}) {
   return parsed >= 1024 ? parsed : 0;
 }
 
-export function inferContextWindowForLead({ leadAi = null, roster = [], config = {}, loadedContextLength = 0 } = {}) {
+export function inferContextWindowForLead(options = {}) {
+  const leadAi = options?.leadAi ?? null;
+  const roster = options?.roster ?? [];
+  const config = options?.config ?? {};
+  const loadedContextLength = options?.loadedContextLength ?? 0;
   const isStr = typeof leadAi === 'string';
   const rawEngine = isStr ? leadAi : (leadAi?.engine || '');
   const engine = String(rawEngine || '').trim().toLowerCase();
