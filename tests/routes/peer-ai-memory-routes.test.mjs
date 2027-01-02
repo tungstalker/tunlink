@@ -69,3 +69,35 @@ test('peer-ai-memory-routes: handles missing service gracefully', async () => {
   assert.strictEqual(mockRes.body.ok, false);
   assert.strictEqual(mockRes.body.code, 'MEMORY_ERROR');
 });
+
+test('peer-ai-memory-routes: handles config POST with validation', async () => {
+  const mockRes = { statusCode: 200, body: null };
+  const mockCtx = {
+    phase: 'peer-control',
+    pathname: '/api/peer-ai/memory/config',
+    readJsonBody: async () => ({ memoryAutoInject: true, memoryInjectMaxTokens: 1500 }),
+    saveConfig: (cfg) => { mockCtx.savedConfig = cfg; },
+    sendJson: (res, code, data) => { res.statusCode = code; res.body = data; }
+  };
+
+  const req = { method: 'POST' };
+  const handled = await handlePeerAiMemoryRoutes(req, mockRes, mockCtx);
+  assert.strictEqual(handled, true);
+  assert.strictEqual(mockRes.body.ok, true);
+  assert.strictEqual(mockRes.body.memoryInjectMaxTokens, 1500);
+  assert.strictEqual(mockCtx.savedConfig.memoryInjectMaxTokens, 1500);
+});
+
+test('peer-ai-memory-routes: enforces profile auth for DELETE', async () => {
+  const mockRes = { statusCode: 200, body: null };
+  const mockCtx = {
+    phase: 'peer-control',
+    pathname: '/api/peer-ai/memory/profiles/test-profile',
+    enforceProfileAuth: () => false,
+    sendJson: (res, code, data) => { res.statusCode = code; res.body = data; }
+  };
+
+  const req = { method: 'DELETE' };
+  const handled = await handlePeerAiMemoryRoutes(req, mockRes, mockCtx);
+  assert.strictEqual(handled, true);
+});

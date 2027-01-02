@@ -137,3 +137,17 @@ test('handleNodeAliasRoutes returns false for unmatched routes', async () => {
   assert.equal(result, false);
   assert.equal(response.state.statusCode, null);
 });
+
+test('handleNodeAliasRoutes rejects empty or whitespace-only nodeId with 400', async () => {
+  const { ctx, response } = makeContext({
+    pathname: '/api/nodes/%20/alias',
+    nodeAliasStore: {
+      getAll: () => ({}),
+      set: () => ({ ok: true })
+    }
+  });
+  const result = await handleNodeAliasRoutes({ method: 'PATCH' }, {}, ctx);
+  assert.equal(result, true);
+  assert.equal(response.state.statusCode, 400);
+  assert.deepEqual(response.state.body, { ok: false, error: 'Invalid nodeId' });
+});

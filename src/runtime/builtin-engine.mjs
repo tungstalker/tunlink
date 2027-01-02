@@ -195,7 +195,10 @@ export class BuiltinEngineManager {
   } = {}) {
     const cleanSlot = String(slotId || 'slot0').trim() || 'slot0';
     const cleanHost = String(host || DEFAULT_BUILTIN_HOST).trim();
-    const cleanPort = Number(port) || DEFAULT_BUILTIN_PORT;
+    const cleanPort = Number.isFinite(Number(port)) ? Number(port) : DEFAULT_BUILTIN_PORT;
+    if (!cleanHost) {
+      return { ok: false, code: 'INVALID_HOST', error: 'host must be a non-empty string' };
+    }
 
     const bindCheck = validateServiceBind(cleanHost, cleanPort, `${BUILTIN_ENGINE_ID}:${cleanSlot}`);
     if (!bindCheck.allowed || !isSafeHost(cleanHost)) {

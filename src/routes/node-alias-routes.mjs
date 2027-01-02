@@ -20,9 +20,14 @@ export async function handleNodeAliasRoutes(req, res, ctx = {}) {
       return true;
     }
     const nodeId = decodeURIComponent(mAlias[1]);
+    if (!nodeId || !nodeId.trim()) {
+      sendJson(res, 400, { ok: false, error: 'Invalid nodeId' });
+      return true;
+    }
     const body = await ctx.readJsonBody(req).catch(() => ({}));
     const rawAlias = body?.display_name !== undefined ? body.display_name : (body?.alias ?? '');
-    const out = ctx.nodeAliasStore.set(nodeId, rawAlias);
+    const trimmedAlias = typeof rawAlias === 'string' ? rawAlias.trim() : String(rawAlias || '');
+    const out = ctx.nodeAliasStore.set(nodeId, trimmedAlias);
     if (!out.ok) {
       sendJson(res, 400, out);
       return true;
