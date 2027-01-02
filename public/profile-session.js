@@ -380,21 +380,23 @@
   }
   scheduleTeardownCleanup();
 
-  document.addEventListener('DOMContentLoaded', function () {
-    try {
-      var btn = (typeof document !== 'undefined' && document.getElementById) ? (document.getElementById('tunlink-profile-switch-btn') || document.querySelector('.tunlink-profile-switch')) : null;
-      if (!btn) return;
-      if (btn && !btn._tunlinkListenerBound) {
-        btn._tunlinkListenerBound = true;
-        btn.addEventListener('click', function () {
-          var active = api.getActiveProfile(DEFAULT_SWARM);
-          if (api && typeof api.switchProfile === 'function') {
-            api.switchProfile(active).catch(function () {});
-          }
-        });
-      }
-    } catch (_) {}
-  });
+  if (typeof document !== 'undefined') {
+    document.addEventListener('DOMContentLoaded', function () {
+      try {
+        var btn = document.getElementById('tunlink-profile-switch-btn') || document.querySelector('.tunlink-profile-switch');
+        if (!btn) return;
+        if (!btn._tunlinkListenerBound) {
+          btn._tunlinkListenerBound = true;
+          btn.addEventListener('click', function () {
+            var active = api.getActiveProfile(DEFAULT_SWARM);
+            if (api && typeof api.switchProfile === 'function') {
+              api.switchProfile(active).catch(function () {});
+            }
+          });
+        }
+      } catch (_) {}
+    });
+  }
 
   window.addEventListener('storage', function (ev) {
     if (!ev || !ev.key) return;

@@ -79,7 +79,7 @@ export async function handleMemoryProfilesRoutes(req, res, ctx = {}) {
     return true;
   }
   if (req.method === 'GET' && pathname === '/api/memory/search') {
-    if (!url || !url.searchParams) {
+    if (!url || typeof url.searchParams?.get !== 'function') {
       sendJson(res, 400, { ok: false, error: 'Invalid search request parameters' });
       return true;
     }

@@ -50,6 +50,7 @@ function resolveProfileId(req, url, body = {}, profileSessions = null) {
 
 export async function handleOrchestratorRoutingRoutes(req, res, ctx = {}) {
   if (!req || !res || !ctx) return false;
+  if (!ctx.url || typeof ctx.url !== 'object') ctx.url = new URL('http://localhost/');
   if (ctx.phase && ctx.phase !== 'auth') return false;
   const pathname = ctx.pathname ?? '';
   if (pathname !== '/api/routing/orchestrator') return false;
@@ -159,3 +160,10 @@ export async function handleOrchestratorRoutingRoutes(req, res, ctx = {}) {
 
   return false;
 }
+
+export function orchestratorRoutingRoutes(input) {
+  if (input === null || input === undefined) return 'default-route';
+  return handleOrchestratorRoutingRoutes(input?.req, input?.res, input?.ctx || {});
+}
+
+export default handleOrchestratorRoutingRoutes;

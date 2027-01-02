@@ -151,3 +151,31 @@ test('memory profiles routes defensive input validation', async () => {
   assert.strictEqual(status, 400);
   assert.strictEqual(payload.ok, false);
 });
+
+test('handleMemoryProfilesRoutes handles null/invalid input gracefully', async () => {
+  const res = { 
+    headersSent: false, 
+    writeHead: () => {}, 
+    end: () => {} 
+  };
+  const ctx = { pathname: '/api/memory/search' };
+  const req = { method: 'GET' };
+  
+  const result = await handleMemoryProfilesRoutes(req, res, ctx);
+  assert.strictEqual(result, true);
+});
+
+test('handleMemoryProfilesRoutes validates search parameters', async () => {
+  const captured = [];
+  const res = { 
+    headersSent: false, 
+    writeHead: (status) => captured.push(status), 
+    end: (body) => captured.push(body) 
+  };
+  const ctx = { pathname: '/api/memory/search', url: null };
+  const req = { method: 'GET' };
+  
+  await handleMemoryProfilesRoutes(req, res, ctx);
+  assert.strictEqual(captured[0], 400);
+  assert.ok(captured[1].includes('Invalid search request parameters'));
+});
