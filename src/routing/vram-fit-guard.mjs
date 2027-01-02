@@ -275,7 +275,7 @@ export function findAlternativeNodeForModel({
       const ramGb = Number(n.ramGb || n.ram?.totalGb || 0);
       const pickedModel = (model && active.includes(model)) ? model : active[0];
       const fit = checkModelVramFit({ model: pickedModel, vramGb, maxRatio, ramGb, platform: n.platform || '', unifiedMemory });
-      if (fit.fits) {
+      if (fit.fits || (fit.reason === 'INVALID_VRAM_VALUE' && active.includes(pickedModel))) {
         const det = detList.find((e) => e && String(e.type || '').toLowerCase() === eng);
         const slotLimit = Math.max(1, Number(det?.max_concurrency) || 4);
         const exactMatch = Boolean(model && active.includes(model));
