@@ -93,3 +93,36 @@ test('handleMemoryProfilesRoutes should handle DELETE /api/memory/profiles/:slug
   assert.equal(out, true);
   assert.equal(res.statusCode, 200);
 });
+
+test('handleMemoryProfilesRoutes ignores non-matching path', async () => {
+  const req = { method: 'GET', url: 'http://localhost/api/other' };
+  let headersSent = false;
+  let responseBody = null;
+  const res = {
+    get headersSent() { return headersSent; },
+    writeHead: () => { headersSent = true; },
+    end: (b) => { responseBody = b; }
+  };
+  const ctx = { pathname: '/api/other' };
+  const handled = await handleMemoryProfilesRoutes(req, res, ctx);
+  assert.equal(handled, false);
+});
+
+test('handleMemoryProfilesRoutes handles GET /api/memory/state safely', async () => {
+  const req = { method: 'GET', url: 'http://localhost/api/memory/state' };
+  let statusCode = 200;
+  let payload = null;
+  const res = {
+    headersSent: false,
+    writeHead: (code) => { statusCode = code; },
+    end: (b) => { payload = JSON.parse(b); }
+  };
+  const localMemory = {
+    getPublicState: () => ({ status: 'ok', itemsCount: 12 })
+  };
+  const ctx = { pathname: '/api/memory/state', localMemory };
+  const handled = await handleMemoryProfilesRoutes(req, res, ctx);
+  assert.equal(handled, true);
+  assert.equal(statusCode, 200);
+  assert.equal(payload.status, 'ok');
+});

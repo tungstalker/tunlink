@@ -208,3 +208,35 @@ test('overnight-daily-bridge: tick workflow runs cycle and handles disabled/busy
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
+
+test('overnight-daily-bridge: custom node preferred IDs and sync daily task callback', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-ovr-sync-'));
+  const filePath = path.join(tmpDir, 'sync-state.json');
+
+  let syncedConfig = null;
+  const ctrl = new OvernightDailyController({
+    filePath,
+    onSyncDailyTask: (cfg) => { syncedConfig = cfg; }
+  });
+
+  ctrl.updateConfig({
+    preferred_node_ids: [' node-x ', 'node-y', ''],
+    owner_dev_mode: true
+  });
+
+  assert.equal(ctrl.isOwnerDevModeEnabled(), true);
+  assert.deepEqual(syncedConfig.preferred_node_ids, ['node-x', 'node-y']);
+  assert.equal(syncedConfig.owner_dev_mode, true);
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('overnight-daily-bridge: report history cap at MAX_STORED_REPORTS (20)', () => {
+  const ctrl = new OvernightDailyController({});
+  // Push 25 reports
+  for (let i = 0; i < 25; i++) {
+    ctrl._pushReport({ type: 'run', title: `Run ${i}`, summary: `Summary ${i}` });
+  }
+  const state = ctrl.getState();
+  assert.equal(state.reports.length, 20);
+});

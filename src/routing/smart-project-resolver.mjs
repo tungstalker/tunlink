@@ -106,7 +106,7 @@ function scoreProject({ project, normPrompt, promptTokens, normHistory, activePr
 }
 
 function normalizeResolverInput(opts = {}) {
-  if (opts === null || opts === undefined || typeof opts !== 'object') {
+  if (opts === null || opts === undefined || (typeof opts !== 'object' && typeof opts !== 'function')) {
     return {
       prompt: '',
       history: [],
@@ -118,15 +118,23 @@ function normalizeResolverInput(opts = {}) {
       mediaKind: 'image'
     };
   }
+  let safeOpts = opts;
+  if (typeof opts !== 'object') {
+    try {
+      safeOpts = { prompt: String(opts) };
+    } catch {
+      safeOpts = {};
+    }
+  }
   return {
-    prompt: typeof opts.prompt === 'string' ? opts.prompt : (opts.prompt != null ? String(opts.prompt) : ''),
-    history: Array.isArray(opts.history) ? opts.history : [],
-    projects: Array.isArray(opts.projects) ? opts.projects.filter((p) => p && (p.slug || p.name)) : [],
-    activeProjectSlug: typeof opts.activeProjectSlug === 'string' ? opts.activeProjectSlug : '',
-    explicitProjectSlug: typeof opts.explicitProjectSlug === 'string' ? opts.explicitProjectSlug : '',
-    quickMediaOverride: Boolean(opts.quickMediaOverride),
-    workspaceRoot: typeof opts.workspaceRoot === 'string' ? opts.workspaceRoot : '',
-    mediaKind: typeof opts.mediaKind === 'string' ? opts.mediaKind : 'image'
+    prompt: typeof safeOpts.prompt === 'string' ? safeOpts.prompt : (safeOpts.prompt != null ? String(safeOpts.prompt) : ''),
+    history: Array.isArray(safeOpts.history) ? safeOpts.history : [],
+    projects: Array.isArray(safeOpts.projects) ? safeOpts.projects.filter((p) => p && (p.slug || p.name)) : [],
+    activeProjectSlug: typeof safeOpts.activeProjectSlug === 'string' ? safeOpts.activeProjectSlug : '',
+    explicitProjectSlug: typeof safeOpts.explicitProjectSlug === 'string' ? safeOpts.explicitProjectSlug : '',
+    quickMediaOverride: Boolean(safeOpts.quickMediaOverride),
+    workspaceRoot: typeof safeOpts.workspaceRoot === 'string' ? safeOpts.workspaceRoot : '',
+    mediaKind: typeof safeOpts.mediaKind === 'string' ? safeOpts.mediaKind : 'image'
   };
 }
 

@@ -228,3 +228,34 @@ test('resolveTargetProjectForPrompt ignores malformed and empty project candidat
   assert.equal(result.project.slug, 'alpha');
   assert.equal(result.targetDir.includes('alpha'), true);
 });
+
+test('isProjectResolvableTask handles null and undefined inputs safely', () => {
+  assert.strictEqual(isProjectResolvableTask(null), false);
+  assert.strictEqual(isProjectResolvableTask(undefined), false);
+  assert.strictEqual(isProjectResolvableTask(''), false);
+  assert.strictEqual(isProjectResolvableTask('tạo ảnh anime cho shop'), true);
+});
+
+test('resolveTargetProjectForPrompt handles empty and invalid inputs gracefully', () => {
+  const resNull = resolveTargetProjectForPrompt(null);
+  assert.strictEqual(resNull.status, 'quick_media');
+  
+  const resEmpty = resolveTargetProjectForPrompt({});
+  assert.strictEqual(resEmpty.status, 'quick_media');
+  
+  const resPrimitive = resolveTargetProjectForPrompt('tạo ảnh');
+  assert.strictEqual(resPrimitive.status, 'quick_media');
+});
+
+test('resolveTargetProjectForPrompt matches explicit project or quick media correctly', () => {
+  const projects = [
+    { slug: 'shop-thoi-trang', name: 'Shop Thời Trang', keywords: ['ao', 'quan'] }
+  ];
+  const res = resolveTargetProjectForPrompt({
+    prompt: 'tạo áo mới cho shop thời trang',
+    projects,
+    workspaceRoot: '/tmp/workspace'
+  });
+  assert.strictEqual(res.status, 'matched');
+  assert.strictEqual(res.project.slug, 'shop-thoi-trang');
+});

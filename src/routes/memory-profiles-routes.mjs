@@ -51,9 +51,20 @@ export async function handleMemoryProfilesRoutes(req, res, ctx = {}) {
 
   const enrichProfile = (p) => {
     if (!p || !profileSettingsStore) return p;
-    return { ...p, settings: profileSettingsStore.getSettings(p.slug) };
+    try {
+      return { ...p, settings: profileSettingsStore.getSettings(p.slug || 'default') };
+    } catch {
+      return p;
+    }
   };
-  const listEnrichedProfiles = () => centralMemoryProfiles.listProfiles().map(enrichProfile);
+  const listEnrichedProfiles = () => {
+    try {
+      const profiles = typeof centralMemoryProfiles?.listProfiles === 'function' ? centralMemoryProfiles.listProfiles() : [];
+      return Array.isArray(profiles) ? profiles.slice(0, 500).map(enrichProfile) : [];
+    } catch {
+      return [];
+    }
+  };
   const extractSettingsPatch = (body) => {
     if (!body || typeof body !== 'object') return null;
     const base = body.settings && typeof body.settings === 'object' ? { ...body.settings } : {};
@@ -68,10 +79,17 @@ export async function handleMemoryProfilesRoutes(req, res, ctx = {}) {
     return true;
   }
   if (req.method === 'GET' && pathname === '/api/memory/search') {
-    const q = url.searchParams.get('q') || '';
-    const topK = Number(url.searchParams.get('topK') || 3);
-    const projectKey = url.searchParams.get('projectKey') || '';
-    sendJson(res, 200, await localMemory.search(q, { topK, projectKey }));
+    const q = String(url.searchParams.get('q') || '').slice(0, 1000);
+    const topK = Math.max(1, Math.min(100, Number(url.searchParams.get('topK') || 3)) );
+    const projectKey = String(url.searchParams.get('projectKey') || '').slice(0, 256);
+    try {
+      const results = localMemory && typeof localMemory.search === 'function'
+        ? await localMemory.search(q, { topK, projectKey })
+        : [];
+      sendJson(res, 200, Array.isArray(results) ? results : []);
+    } catch (err) {
+      sendJson(res, 500, { ok: false, error: err.message || 'Search error' });
+    }
     return true;
   }
   if (req.method === 'POST' && pathname === '/api/memory/add') {
