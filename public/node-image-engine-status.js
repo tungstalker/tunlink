@@ -4,20 +4,28 @@
 const IMAGE_ENGINE_MAX_RETRIES = 3;
 const IMAGE_ENGINE_BASE_DELAY_MS = 800;
 const CIRCUIT_BREAKER_THRESHOLD = 5;
-let failureCount = 0;
-let lastFailureTime = 0;
 const CIRCUIT_OPEN_DURATION = 30000;
+const _circuitBreakers = new Map();
 
 function _sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-function _isCircuitOpen() {
-  if (failureCount >= CIRCUIT_BREAKER_THRESHOLD) {
-    if (Date.now() - lastFailureTime < CIRCUIT_OPEN_DURATION) return true;
-    failureCount = 0;
+function _isCircuitOpen(nodeId) {
+  const entry = _circuitBreakers.get(nodeId);
+  if (!entry) return false;
+  if (entry.failures >= CIRCUIT_BREAKER_THRESHOLD) {
+    if (Date.now() - entry.lastFailureTime < CIRCUIT_OPEN_DURATION) return true;
+    _circuitBreakers.delete(nodeId);
   }
   return false;
+}
+
+function _recordCircuitFailure(nodeId) {
+  const entry = _circuitBreakers.get(nodeId) || { failures: 0, lastFailureTime: 0 };
+  entry.failures += 1;
+  entry.lastFailureTime = Date.now();
+  _circuitBreakers.set(nodeId, entry);
 }
 
 /**
@@ -75,7 +83,7 @@ export async function fetchNodeImageEngineStatus(nodeId, opts = {}) {
   let lastRes = null;
   let lastData = null;
 
-  if (_isCircuitOpen()) {
+  if (_isCircuitOpen(nodeId)) {
     return { ok: false, engine: null, status: 'unreachable', error: 'Circuit breaker open', raw: null };
   }
 
@@ -93,6 +101,7 @@ export async function fetchNodeImageEngineStatus(nodeId, opts = {}) {
 
       // 2xx or 4xx → return immediately (client error, not transient)
       if (lastRes.status < 500) {
+        _circuitBreakers.delete(nodeId);
         return {
           ok: lastRes.ok,
           engine: lastData.engine || null,
@@ -116,8 +125,7 @@ export async function fetchNodeImageEngineStatus(nodeId, opts = {}) {
     }
   }
 
-  failureCount++;
-  lastFailureTime = Date.now();
+  _recordCircuitFailure(nodeId);
 
   // All retries exhausted – return last known state
   return {
