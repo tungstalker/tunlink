@@ -124,8 +124,14 @@ export function shouldRouteVideoGenComfyBeforeStudio(text = '') {
 
 export function selectBestComfyMediaWorker(
   nodes = [],
-  { mediaKind = 'image', requestedPreset = '', preferredNodeId = '', excludeSelf = false } = {}
+  options = {}
 ) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const mediaKind = opts.mediaKind;
+  const requestedPreset = opts.requestedPreset;
+  const preferredNodeId = opts.preferredNodeId;
+  const excludeSelf = Boolean(opts.excludeSelf);
+
   const wantReq = String(requestedPreset || '').trim().toLowerCase();
   const isVideo = String(mediaKind || 'image').toLowerCase() === 'video';
   const isVideoPreset = (id) => /wan2\.?2|ti2v|video/i.test(String(id || ''));

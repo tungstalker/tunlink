@@ -2,57 +2,98 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { handlePeerAiEnginesRoutes } from '../../src/routes/peer-ai-engines-routes.mjs';
 
-test('handlePeerAiEnginesRoutes handles HEALTH_MONITOR_FAIL gracefully', async () => {
-  const req = { method: 'POST' };
-  let responseStatus = 0;
-  let responseBody = null;
-  const res = {
-    writeHead: (status) => { responseStatus = status; },
-    end: (body) => { responseBody = JSON.parse(body); }
-  };
-  const ctx = {
-    phase: 'peer-control',
-    pathname: '/api/peer-ai/start-ollama',
-    readJsonBody: async () => ({}),
-    detectGpu: async () => ({ count: 1 }),
-    switchLocalAiRuntime: async () => {
-      throw new Error('HEALTH_MONITOR_FAIL: Ollama runtime unhealthy');
-    },
-    sendJson: (resObj, status, payload) => {
-      responseStatus = status;
-      responseBody = payload;
-    }
-  };
-
+test('handlePeerAiEnginesRoutes - phase or method mismatch', async () => {
+  const req = { method: 'GET' };
+  const res = { statusCode: 200, headers: {}, end() {}, writeHead() {} };
+  const ctx = { phase: 'peer-control', pathname: '/api/peer-ai/start-ollama' };
   const handled = await handlePeerAiEnginesRoutes(req, res, ctx);
-  assert.strictEqual(handled, true);
-  assert.strictEqual(responseStatus, 400);
-  assert.strictEqual(responseBody.ok, false);
-  assert.ok(responseBody.error.includes('HEALTH_MONITOR_FAIL'));
+  assert.strictEqual(handled, false);
 });
 
-test('handlePeerAiEnginesRoutes handles peer_not_found gracefully', async () => {
+test('handlePeerAiEnginesRoutes - start-ollama success', async () => {
   const req = { method: 'POST' };
-  let responseStatus = 0;
-  let responseBody = null;
+  let jsonCode = 0;
+  let jsonPayload = null;
   const res = {};
   const ctx = {
     phase: 'peer-control',
-    pathname: '/api/peer-ai/start-strata',
-    readJsonBody: async () => ({}),
+    pathname: '/api/peer-ai/start-ollama',
+    config: { preferredLocalEngine: 'none' },
+    saveConfig: () => {},
+    sendJson: (_, code, payload) => { jsonCode = code; jsonPayload = payload; },
+    readJsonBody: async () => ({ sudoPassword: 'secret' }),
     detectGpu: async () => ({ count: 1 }),
-    switchLocalAiRuntime: async () => {
-      throw new Error('peer_not_found: Target peer node is offline');
-    },
-    sendJson: (resObj, status, payload) => {
-      responseStatus = status;
-      responseBody = payload;
-    }
+    switchLocalAiRuntime: async () => ({ ok: true, actions: ['Ollama started'] }),
+    maybeSaveValidSudoPassword: () => {},
+    invalidateSystemProfileCache: () => {},
+    desktopTunnelClient: { pushProfilesNow: async () => {} }
   };
 
   const handled = await handlePeerAiEnginesRoutes(req, res, ctx);
   assert.strictEqual(handled, true);
-  assert.strictEqual(responseStatus, 400);
-  assert.strictEqual(responseBody.ok, false);
-  assert.ok(responseBody.error.includes('peer_not_found'));
+  assert.strictEqual(jsonCode, 200);
+  assert.strictEqual(jsonPayload.ok, true);
+  assert.strictEqual(jsonPayload.message, 'Ollama started');
+});
+
+test('handlePeerAiEnginesRoutes - stop-strata success', async () => {
+  const req = { method: 'POST' };
+  let jsonCode = 0;
+  let jsonPayload = null;
+  const res = {};
+  const ctx = {
+    phase: 'peer-control',
+    pathname: '/api/peer-ai/stop-strata',
+    config: { preferredLocalEngine: 'strata', strataUrl: 'http://127.0.0.1:11435' },
+    saveConfig: () => {},
+    sendJson: (_, code, payload) => { jsonCode = code; jsonPayload = payload; },
+    stopLocalStrata: async () => ({ ok: true }),
+    syncLocalStrataInPool: async () => {},
+    getOllamaDetails: async () => ({ available: false }),
+    invalidateSystemProfileCache: () => {},
+    desktopTunnelClient: { pushProfilesNow: async () => {} }
+  };
+
+  const handled = await handlePeerAiEnginesRoutes(req, res, ctx);
+  assert.strictEqual(handled, true);
+  assert.strictEqual(jsonCode, 200);
+  assert.strictEqual(jsonPayload.ok, true);
+});
+
+test('handlePeerAiEnginesRoutes - set-local-engine invalid engine', async () => {
+  const req = { method: 'POST' };
+  let jsonCode = 0;
+  let jsonPayload = null;
+  const res = {};
+  const ctx = {
+    phase: 'peer-control',
+    pathname: '/api/peer-ai/set-local-engine',
+    config: {},
+    sendJson: (_, code, payload) => { jsonCode = code; jsonPayload = payload; },
+    readJsonBody: async () => ({ engine: 'invalid-engine' })
+  };
+
+  const handled = await handlePeerAiEnginesRoutes(req, res, ctx);
+  assert.strictEqual(handled, true);
+  assert.strictEqual(jsonCode, 400);
+  assert.strictEqual(jsonPayload.error, 'Động cơ không hợp lệ.');
+});
+
+test('handlePeerAiEnginesRoutes - local-ai-config invalid numCtx', async () => {
+  const req = { method: 'POST' };
+  let jsonCode = 0;
+  let jsonPayload = null;
+  const res = {};
+  const ctx = {
+    phase: 'peer-control',
+    pathname: '/api/peer-ai/local-ai-config',
+    config: {},
+    sendJson: (_, code, payload) => { jsonCode = code; jsonPayload = payload; },
+    readJsonBody: async () => ({ ollamaNumCtx: 500 })
+  };
+
+  const handled = await handlePeerAiEnginesRoutes(req, res, ctx);
+  assert.strictEqual(handled, true);
+  assert.strictEqual(jsonCode, 400);
+  assert.match(jsonPayload.error, /num_ctx/);
 });

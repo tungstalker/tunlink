@@ -324,6 +324,17 @@
 
   function routeOrthogonalAvoidingObstacles(opts) {
     var o = opts || {}, fromRect = o.fromRect, toRect = o.toRect;
+    if (!fromRect || !toRect || typeof fromRect.x !== 'number' || typeof toRect.x !== 'number') {
+      return {
+        d: '',
+        segments: [],
+        points: [],
+        midX: 0,
+        midY: 0,
+        rerouted: false,
+        error: 'No routes available'
+      };
+    }
     var obstacles = Array.isArray(o.obstacles) ? o.obstacles : [];
     var pad = o.pad != null ? Math.max(8, Number(o.pad)) : 10;
     var laneIndex = Number(o.laneIndex) || 0, laneStep = Math.max(8, Number(o.laneStep) || 9);
