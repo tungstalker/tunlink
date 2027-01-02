@@ -190,8 +190,13 @@ export function deriveDeterministicShellCommand(instruction = '', targetNode = n
 const SELF_EVOLVE_DIRECTIVE_RE = /(?:tự\s*tiến\s*hóa\s*(?:toàn\s*diện|liên\s*tục|đi)|chạy\s+tự\s*tiến\s*hóa|tự\s*sửa\s*lỗi|auto[\s-]?heal|self[\s-]?heal)/i;
 const EXPLICIT_STATUS_CHECK_RE = /(?:trạng\s*thái|\bstatus\b|\bxem\b|kiểm\s*tra\s+trạng\s*thái|check\s+status)/i;
 
-export function evaluateForceDelegateGuard(instruction = '', { roster = [], fallbackNode = null, retryCount = 0, maxRetries = 3 } = {}) {
+export function evaluateForceDelegateGuard(instruction = '', options = {}) {
   try {
+    const opts = (options && typeof options === 'object') ? options : {};
+    const roster = Array.isArray(opts.roster) ? opts.roster : [];
+    const fallbackNode = opts.fallbackNode || null;
+    const retryCount = opts.retryCount;
+    const maxRetries = opts.maxRetries;
     const safeRetryCount = Number.isInteger(retryCount) && retryCount >= 0 ? retryCount : 0;
     const resolvedMaxRetries = Number.isInteger(maxRetries) && maxRetries > 0 ? maxRetries : 3;
     if (safeRetryCount >= resolvedMaxRetries) {

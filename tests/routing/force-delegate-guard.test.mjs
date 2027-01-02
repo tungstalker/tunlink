@@ -70,3 +70,14 @@ test('evaluateForceDelegateGuard handles peer_not_found error gracefully when na
   assert.strictEqual(res.matchedRule, 'ERROR');
   assert.ok(res.reason.includes('PEER_NOT_FOUND'), 'Reason should contain PEER_NOT_FOUND');
 });
+
+test('evaluateForceDelegateGuard handles empty instruction and zero-user roster edge cases gracefully', () => {
+  const resEmpty = evaluateForceDelegateGuard('', { roster: [] });
+  assert.equal(resEmpty.allow, true);
+  assert.equal(resEmpty.forceDelegate, false);
+
+  const resZeroRoster = evaluateForceDelegateGuard('kiểm tra ổ đĩa', { roster: [] });
+  assert.equal(resZeroRoster.allow, true);
+  assert.equal(resZeroRoster.forceDelegate, true);
+  assert.ok(resZeroRoster.targetNode);
+});

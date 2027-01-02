@@ -32,9 +32,11 @@ const LAYER1_SET = new Set([...LAYER1_FROZEN_KERNEL, ...LAYER1_SECURITY_FILES]);
 const CODE_PATH_RE = /^(?:src|hub|ledger|scripts)\/.+\.(?:mjs|js|cjs)$/i;
 
 export function normalizeRepoPath(filePath = '') {
-  if (filePath === null || filePath === undefined || typeof filePath !== 'string' && typeof filePath !== 'number') return '';
-  return String(filePath)
-    .trim()
+  if (filePath === null || filePath === undefined) return '';
+  if (typeof filePath !== 'string' && typeof filePath !== 'number') return '';
+  const str = String(filePath).trim();
+  if (!str) return '';
+  return str
     .replace(/\\/g, '/')
     .replace(/^(?:\.\/)+/, '')
     .replace(/^\/+/, '');
@@ -42,7 +44,7 @@ export function normalizeRepoPath(filePath = '') {
 
 export function isDomainModulePath(filePath = '') {
   const rel = normalizeRepoPath(filePath);
-  if (!rel || !/\.mjs$/i.test(rel)) return false;
+  if (!rel || typeof rel !== 'string' || !/\.mjs$/i.test(rel)) return false;
   return MODULAR_DOMAIN_DIRS.some((dir) => rel.startsWith(dir));
 }
 
@@ -92,7 +94,7 @@ export function evaluateChangedFilesPolicy(changedFiles = [], { actor = 'local-a
   const isLocalAi = normActor === 'local-ai' || normActor === 'autonomous' || normActor === 'bot';
   const files = (Array.isArray(changedFiles) ? changedFiles : [])
     .map((f) => normalizeRepoPath(f))
-    .filter(Boolean);
+    .filter((f) => f && typeof f === 'string');
   const classifications = files.map((f) => classifyFileTier(f));
 
   const layer1Items = classifications.filter((c) => c.tier === 1);

@@ -260,6 +260,9 @@ export function selectOrchestratorBrain({
   aliasStore = null
 } = {}) {
   const safeConfig = config && typeof config === 'object' ? config : DEFAULT_BRAIN_CONFIG;
+  if (!Array.isArray(nodes) && candidates === null) {
+    nodes = [];
+  }
   const mode = ORCHESTRATOR_MODES.includes(safeConfig?.mode) ? safeConfig.mode : 'auto';
   const mode_label = ORCHESTRATOR_MODE_LABELS[mode] || 'Tự động';
   const list = Array.isArray(candidates) ? candidates : extractBrainCandidates(nodes, { aliasStore, ledger });

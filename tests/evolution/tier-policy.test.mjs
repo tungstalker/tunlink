@@ -66,3 +66,14 @@ test('evaluateChangedFilesPolicy enforces policies based on actor and tiers', ()
   assert.strictEqual(hotPolicy.tier, 3);
   assert.strictEqual(hotPolicy.decision, 'AUTO_PROMOTE');
 });
+
+test('evaluateChangedFilesPolicy handles empty input and actor variations robustly', () => {
+  const resEmpty = evaluateChangedFilesPolicy([], { actor: 'local-ai' });
+  assert.strictEqual(resEmpty.allowed, true);
+  assert.strictEqual(resEmpty.tier, 3);
+  assert.strictEqual(resEmpty.decision, 'AUTO_PROMOTE');
+
+  const resNonArray = evaluateChangedFilesPolicy(null, { actor: 'local-ai' });
+  assert.strictEqual(resNonArray.allowed, true);
+  assert.strictEqual(resNonArray.tier, 3);
+});
