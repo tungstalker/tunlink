@@ -103,8 +103,11 @@ export function isLocalFirstTask(taskType) {
  * @returns {number}
  */
 export function roundRobinM6Index(callIndex, nodeCount) {
-  if (nodeCount <= 0) return -1;
-  return Math.abs(Number(callIndex) || 0) % nodeCount;
+  const count = Number(nodeCount);
+  const index = Number(callIndex);
+  if (!Number.isFinite(count) || count <= 0) return -1;
+  const safeIndex = Number.isFinite(index) ? Math.abs(index) : 0;
+  return safeIndex % count;
 }
 
 /**

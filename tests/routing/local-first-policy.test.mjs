@@ -386,3 +386,11 @@ test('isMacMiniM6Available handles nodes with null or missing slots and platform
   const node = { nodeName: 'Quangs-Mac-Mini.local', online: true, platform: 'darwin', slots: null, maxSlots: null };
   assert.strictEqual(isMacMiniM6Available(node), true);
 });
+
+test('localFirstPolicy additional defensive edge case verification', () => {
+  const extremeRes = resolveLocalFirstWorker('llm', [{ nodeName: 'Quangs-Mac-Mini.local', online: true, slots: 0, maxSlots: 4 }], NaN);
+  assert.strictEqual(extremeRes.strategy, 'local-first');
+  const statusEdge = getM6Status([{ nodeId: 'unknown-id' }]);
+  assert.strictEqual(statusEdge.totalM6, 0);
+  assert.strictEqual(isLocalFirstTask('   '), false);
+});

@@ -394,3 +394,39 @@ test('contributor review queue edge cases and validation', async () => {
     } catch {}
   }
 });
+
+test('ContributorReviewQueue: handles concurrent proposal submissions and boundary cases', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-queue-concurrent-'));
+  try {
+    const queue = new ContributorReviewQueue({ dataDir: tmpDir });
+    // Simulate rapid concurrent/sequential submissions
+    const p1 = queue.submitProposal({
+      title: 'Concurrent Proposal 1',
+      contributor: 'WorkerA',
+      affectedFiles: ['custom-modules/worker-a.mjs']
+    });
+    const p2 = queue.submitProposal({
+      title: 'Concurrent Proposal 2',
+      contributor: 'WorkerB',
+      affectedFiles: ['custom-modules/worker-b.mjs']
+    });
+
+    assert.equal(p1.ok, true);
+    assert.equal(p2.ok, true);
+    const list = queue.listProposals();
+    assert.equal(list.counts.total, 2);
+    assert.equal(list.counts.pending, 2);
+
+    // Review one as rejected
+    const rev = queue.reviewProposal(p1.proposal.id, {
+      decision: 'reject',
+      ownerNote: 'Duplicate effort'
+    });
+    assert.equal(rev.ok, true);
+    assert.equal(rev.proposal.status, 'rejected');
+    assert.equal(rev.counts.rejected, 1);
+    assert.equal(rev.counts.pending, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
