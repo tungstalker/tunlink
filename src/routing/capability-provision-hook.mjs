@@ -15,24 +15,25 @@ export const HITL_CARD_STATUS = Object.freeze({
 export const CAPABILITY_TAG_RE = /\bcap:[a-z0-9._-]+\b/i;
 
 export function detectMissingCapabilityTag(text = '', explicitCapability = '') {
-  const direct = String(explicitCapability || '').trim();
+  const direct = String(explicitCapability ?? '').trim();
   if (direct) return direct.toLowerCase().startsWith('cap:') ? direct.toLowerCase() : `cap:${direct.toLowerCase()}`;
-  const match = String(text || '').match(CAPABILITY_TAG_RE);
+  const match = String(text ?? '').match(CAPABILITY_TAG_RE);
   return match ? match[0].toLowerCase() : '';
 }
 
 export function hasActiveCapabilityProvider(capability = '', { roster = [], ledger = null } = {}) {
-  const target = String(capability || '').trim().toLowerCase();
+  const target = String(capability ?? '').trim().toLowerCase();
   if (!target) return true;
   if (ledger && typeof ledger.listActive === 'function') {
-    if (ledger.listActive().some((e) => String(e?.capability || '').trim().toLowerCase() === target)) {
+    const active = ledger.listActive();
+    if (Array.isArray(active) && active.some((e) => String(e?.capability ?? '').trim().toLowerCase() === target)) {
       return true;
     }
   }
   const cleanBare = target.replace(/^cap:/, '');
   for (const node of Array.isArray(roster) ? roster : []) {
     if (!node || node.online === false) continue;
-    const caps = Array.isArray(node.capabilities) ? node.capabilities.map((c) => String(c || '').trim().toLowerCase()) : [];
+    const caps = Array.isArray(node.capabilities) ? node.capabilities.map((c) => String(c ?? '').trim().toLowerCase()) : [];
     if (caps.includes(target) || caps.includes(cleanBare)) return true;
   }
   return false;

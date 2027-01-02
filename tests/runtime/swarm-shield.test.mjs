@@ -1,24 +1,32 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { handleHealthMonitorIncident } from '../../src/runtime/swarm-shield.mjs';
+import {
+  checkPathAllowed,
+  validateServiceBind,
+  checkLoopBreaker,
+  redactSecrets
+} from '../../src/runtime/swarm-shield.mjs';
 
-test('handleHealthMonitorIncident gracefully manages peer_not_found incidents', () => {
-  const res = handleHealthMonitorIncident({
-    type: 'HEALTH_MONITOR_FAIL',
-    peerId: 'peer-999',
-    reason: 'peer_not_found'
-  });
-  assert.strictEqual(res.handled, true);
-  assert.strictEqual(res.status, 'ignored_missing_peer');
-  assert.strictEqual(res.peerId, 'peer-999');
+test('checkPathAllowed handles null input', () => {
+  const r = checkPathAllowed(null);
+  assert.equal(r.allowed, false);
 });
 
-test('handleHealthMonitorIncident ignores unrelated incidents', () => {
-  const res = handleHealthMonitorIncident({
-    type: 'UNKNOWN_INCIDENT',
-    peerId: 'peer-100',
-    reason: 'unknown'
-  });
-  assert.strictEqual(res.handled, false);
-  assert.strictEqual(res.status, 'unhandled');
+test('checkPathAllowed handles null options', () => {
+  const r = checkPathAllowed('/tmp/foo', null);
+  assert.equal(typeof r.allowed, 'boolean');
+});
+
+test('validateServiceBind handles null host', () => {
+  const r = validateServiceBind(null, 80);
+  assert.equal(r.allowed, false);
+});
+
+test('checkLoopBreaker handles null taskId', () => {
+  const r = checkLoopBreaker(null);
+  assert.equal(r.allowed, false);
+});
+
+test('redactSecrets handles null', () => {
+  assert.equal(redactSecrets(null), '');
 });

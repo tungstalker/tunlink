@@ -51,16 +51,20 @@ export async function resolveSourceImageBuffer({
     }
     const hostProxy = typeof getSwarmHostProxyTarget === 'function' ? getSwarmHostProxyTarget() : null;
     if (hostProxy?.target && typeof peerFetch === 'function') {
-      const r = await peerFetch(hostProxy.target, `/api/ai-pool/images/${encodeURIComponent(fileName)}`, {
-        method: 'GET',
-        headers: { 'x-tunlink-chat-proxy': '1' },
-        timeoutMs: 25000
-      });
-      if (r.ok) {
+      try {
+        const r = await peerFetch(hostProxy.target, `/api/ai-pool/images/${encodeURIComponent(fileName)}`, {
+          method: 'GET',
+          headers: { 'x-tunlink-chat-proxy': '1' },
+          timeoutMs: 25000
+        });
+        if (r.ok) {
         return {
           buffer: Buffer.from(await r.arrayBuffer()),
           mimeType: String(r.headers?.get?.('content-type') || guessMimeFromExt(fileName))
         };
+      }
+      } catch (e) {
+        throw new Error(`Lỗi fetch ảnh từ host: ${e.message}`);
       }
     }
     throw new Error(`Không tìm thấy ảnh nguồn: ${fileName}`);

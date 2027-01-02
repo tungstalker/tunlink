@@ -147,7 +147,8 @@ function isSensitiveSegment(seg) {
 }
 
 export function checkPathAllowed(targetPath, options = {}) {
-  const doAudit = options?.audit !== false;
+  const opts = options && typeof options === 'object' ? options : {};
+  const doAudit = opts.audit !== false;
   const fail = (code, reason, normalizedPath = '') => {
     if (doAudit) recordShieldEvent({ type: 'path_fence', code, action: 'blocked', target: normalizedPath || String(targetPath ?? ''), reason });
     return { allowed: false, code, reason, normalizedPath };
@@ -166,7 +167,7 @@ export function checkPathAllowed(targetPath, options = {}) {
     }
   }
 
-  const allowedRoots = Array.isArray(options?.allowedRoots) ? options.allowedRoots : [];
+  const allowedRoots = Array.isArray(opts.allowedRoots) ? opts.allowedRoots : [];
   if (allowedRoots.length > 0) {
     const resolvedTarget = path.resolve(decoded);
     const inside = allowedRoots.some((root) => {
