@@ -192,13 +192,19 @@ async function main() {
     return;
   }
 
-  const out = {};
+const out = {};
+try {
   if (doObscura) out.obscura = await installObscura();
   if (doPlaywright) out.playwright = await installPlaywright();
-  out.status = getCheckReport();
-  console.log(JSON.stringify(out, null, 2));
-  const allOk = (!doObscura || out.obscura?.ok) && (!doPlaywright || out.playwright?.ok);
-  if (!allOk) process.exitCode = 1;
+} catch (err) {
+  console.error(`Error during installation: ${err.message}`);
+  process.exitCode = 1;
+  return;
+}
+out.status = getCheckReport();
+console.log(JSON.stringify(out, null, 2));
+const allOk = (!doObscura || out.obscura?.ok) && (!doPlaywright || out.playwright?.ok);
+if (!allOk) process.exitCode = 1;
 }
 
 main().catch((err) => {

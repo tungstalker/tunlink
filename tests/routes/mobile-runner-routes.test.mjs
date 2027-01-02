@@ -120,3 +120,52 @@ test('handleMobileRunnerRoutes handles start studio endpoint with payload', asyn
   assert.strictEqual(statusCode, 200);
   assert.deepStrictEqual(responseData, { ok: true, port: 50000, devices: ['emulator-5554'] });
 });
+
+test('handleMobileRunnerRoutes handles devices endpoint successfully', async () => {
+  const req = { method: 'GET', url: '/api/mobile-runner/devices' };
+  let statusCode = 0;
+  let responseData = null;
+  const mockMobileRunner = {
+    listDevices: async () => ({ ok: true, devices: ['emulator-5554'] })
+  };
+  const ctx = {
+    phase: 'auth',
+    pathname: '/api/mobile-runner/devices',
+    authenticated: true,
+    mobileRunner: mockMobileRunner,
+    sendJson: (r, st, data) => {
+      statusCode = st;
+      responseData = data;
+    }
+  };
+
+  const handled = await handleMobileRunnerRoutes(req, {}, ctx);
+  assert.strictEqual(handled, true);
+  assert.strictEqual(statusCode, 200);
+  assert.deepStrictEqual(responseData, { ok: true, devices: ['emulator-5554'] });
+});
+
+test('handleMobileRunnerRoutes handles run scenario endpoint successfully', async () => {
+  const req = { method: 'POST', url: '/api/mobile-runner/run' };
+  let statusCode = 0;
+  let responseData = null;
+  const mockMobileRunner = {
+    runScenario: async ({ scenarioPath }) => ({ ok: true, scenario: scenarioPath })
+  };
+  const ctx = {
+    phase: 'auth',
+    pathname: '/api/mobile-runner/run',
+    authenticated: true,
+    mobileRunner: mockMobileRunner,
+    readJsonBody: async () => ({ scenarioPath: 'test.yaml' }),
+    sendJson: (r, st, data) => {
+      statusCode = st;
+      responseData = data;
+    }
+  };
+
+  const handled = await handleMobileRunnerRoutes(req, {}, ctx);
+  assert.strictEqual(handled, true);
+  assert.strictEqual(statusCode, 200);
+  assert.deepStrictEqual(responseData, { ok: true, scenario: 'test.yaml' });
+});
