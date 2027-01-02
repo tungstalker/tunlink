@@ -63,14 +63,14 @@ function shouldReplaceEntry(existing, candidate) {
 /**
  * Build a deduplicated, canonically shaped project list spanning Hub, Swarm peers, local projects, and orchestrations.
  */
-export function buildUnifiedProjectsList({
-  nodes = [],
-  localProjects = [],
-  selfNodeId = '',
-  selfNodeName = '',
-  selfPlatform = process.platform,
-  orchestrationRuns = []
-} = {}) {
+export function buildUnifiedProjectsList(options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const nodes = Array.isArray(opts.nodes) ? opts.nodes : [];
+  const localProjects = Array.isArray(opts.localProjects) ? opts.localProjects : [];
+  const selfNodeId = String(opts.selfNodeId || '');
+  const selfNodeName = String(opts.selfNodeName || '');
+  const selfPlatform = opts.selfPlatform || process.platform;
+  const orchestrationRuns = Array.isArray(opts.orchestrationRuns) ? opts.orchestrationRuns : [];
   const byKey = new Map();
   const add = (entry) => {
     if (!entry) return;

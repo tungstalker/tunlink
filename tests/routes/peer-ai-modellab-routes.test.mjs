@@ -37,3 +37,56 @@ test('handlePeerAiModelLabRoutes returns 400 when inspect-model missing model pa
   assert.strictEqual(status, 400);
   assert.ok(body && body.ok === false);
 });
+
+test('handlePeerAiModelLabRoutes returns 400 on invalid benchmark payload', async () => {
+  let status = null; let body = null;
+  const req = { method: 'POST' };
+  const res = {};
+  const ctx = {
+    phase: 'peer-control', pathname: '/api/peer-ai/model-lab/benchmark-local',
+    url: new URL('http://localhost/api/peer-ai/model-lab/benchmark-local'),
+    sendJson: (r, s, b) => { status = s; body = b; return true; },
+    readJsonBody: async () => 42,
+    config: {}, getLocalProfile: async () => ({})
+  };
+  const out = await handlePeerAiModelLabRoutes(req, res, ctx);
+  assert.strictEqual(out, true);
+  assert.strictEqual(status, 400);
+  assert.ok(body && body.ok === false);
+});
+
+test('handlePeerAiModelLabRoutes returns 400 on invalid model type in delete-model', async () => {
+  let status = null; let body = null;
+  const req = { method: 'POST' };
+  const res = {};
+  const ctx = {
+    phase: 'peer-control', pathname: '/api/peer-ai/model-lab/delete-model',
+    url: new URL('http://localhost/api/peer-ai/model-lab/delete-model'),
+    sendJson: (r, s, b) => { status = s; body = b; return true; },
+    readJsonBody: async () => ({ model: 123 }),
+    config: {}, saveConfig: () => {}, invalidateSystemProfileCache: () => {},
+    desktopTunnelClient: { pushProfilesNow: async () => {} },
+    deleteOllamaModel: async () => ({ ok: true }), getOllamaDetails: async () => ({ models: [] })
+  };
+  const out = await handlePeerAiModelLabRoutes(req, res, ctx);
+  assert.strictEqual(out, true);
+  assert.strictEqual(status, 400);
+  assert.ok(body && body.ok === false);
+});
+
+test('handlePeerAiModelLabRoutes returns 400 on invalid finalize-model payload', async () => {
+  let status = null; let body = null;
+  const req = { method: 'POST' };
+  const res = {};
+  const ctx = {
+    phase: 'peer-control', pathname: '/api/peer-ai/model-lab/finalize-model',
+    url: new URL('http://localhost/api/peer-ai/model-lab/finalize-model'),
+    sendJson: (r, s, b) => { status = s; body = b; return true; },
+    readJsonBody: async () => null,
+    config: {}
+  };
+  const out = await handlePeerAiModelLabRoutes(req, res, ctx);
+  assert.strictEqual(out, true);
+  assert.strictEqual(status, 400);
+  assert.ok(body && body.ok === false);
+});

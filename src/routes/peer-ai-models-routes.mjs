@@ -50,7 +50,8 @@ export async function handlePeerAiModelsRoutes(req, res, ctx = {}) {
   }
 
   if (req.method === 'POST' && pathname === '/api/peer-ai/unload-model') {
-    const body = await readJsonBody(req);
+    const body = await readJsonBody(req).catch(() => ({}));
+    if (!body.model) { sendJson(res, 400, { ok: false, error: 'Missing model' }); return true; }
     const out = await unloadOllamaModel(config.ollamaUrl, body.model);
     invalidateSystemProfileCache();
     desktopTunnelClient.pushProfilesNow().catch(() => {});

@@ -66,6 +66,14 @@ export async function handlePeerAiModelLabRoutes(req, res, ctx = {}) {
 
   if (req.method === 'POST' && pathname === '/api/peer-ai/model-lab/benchmark-local') {
     const body = await readJsonBody(req);
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      sendJson(res, 400, { ok: false, error: 'invalid_payload' });
+      return true;
+    }
+    if (body.model != null && typeof body.model !== 'string') {
+      sendJson(res, 400, { ok: false, error: 'invalid_model' });
+      return true;
+    }
     const localProf = await getLocalProfile();
     try {
       const record = await runLocalBenchmark({
@@ -97,6 +105,14 @@ export async function handlePeerAiModelLabRoutes(req, res, ctx = {}) {
 
   if (req.method === 'POST' && pathname === '/api/peer-ai/model-lab/delete-model') {
     const body = await readJsonBody(req);
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      sendJson(res, 400, { ok: false, error: 'invalid_payload' });
+      return true;
+    }
+    if (body.model != null && typeof body.model !== 'string') {
+      sendJson(res, 400, { ok: false, error: 'invalid_model' });
+      return true;
+    }
     const out = await deleteOllamaModel(config.ollamaUrl, body.model);
     const norm = (s) => { const c = String(s || '').trim().toLowerCase(); return c ? (c.includes(':') ? c : `${c}:latest`) : ''; };
     const delNorm = norm(body.model);
@@ -158,6 +174,14 @@ export async function handlePeerAiModelLabRoutes(req, res, ctx = {}) {
 
   if (req.method === 'POST' && pathname === '/api/peer-ai/model-lab/blob-exists') {
     const body = await readJsonBody(req);
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      sendJson(res, 400, { ok: false, error: 'invalid_payload' });
+      return true;
+    }
+    if (body.digest != null && typeof body.digest !== 'string') {
+      sendJson(res, 400, { ok: false, error: 'invalid_digest' });
+      return true;
+    }
     sendJson(res, 200, { ok: true, digest: body.digest, exists: await checkOllamaBlobExists(config.ollamaUrl, body.digest) });
     return true;
   }
@@ -171,6 +195,14 @@ export async function handlePeerAiModelLabRoutes(req, res, ctx = {}) {
   }
   if (req.method === 'POST' && pathname === '/api/peer-ai/model-lab/finalize-model') {
     const body = await readJsonBody(req);
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      sendJson(res, 400, { ok: false, error: 'invalid_payload' });
+      return true;
+    }
+    if (body.model != null && typeof body.model !== 'string') {
+      sendJson(res, 400, { ok: false, error: 'invalid_model' });
+      return true;
+    }
     sendJson(res, 200, await createOllamaModelFromBlobs(config.ollamaUrl, {
       model: body.model, files: body.files || {}, template: body.template || '',
       system: body.system || '', parameters: body.parameters || {}, license: body.license || ''
