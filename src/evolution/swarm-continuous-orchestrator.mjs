@@ -128,8 +128,11 @@ export class SwarmContinuousOrchestrator {
     const base = { version: 1, running: false, paused: false, projectPath: '', cycleCount: 0, auditedFileCursor: 0, currentPhase: 'idle', activeBrains: [], stopReason: '', startedAt: null, updatedAt: null, stats: { cyclesCompleted: 0, discovered: 0, fixed: 0, reviewed: 0, released: 0, skipped: 0, lastError: '' }, recentEvents: [] };
     if (!this.storePath || !fs.existsSync(this.storePath)) return base;
     try {
-      const p = JSON.parse(fs.readFileSync(this.storePath, 'utf8'));
-      return { ...base, ...p, running: false, activeBrains: [], stats: { ...base.stats, ...(p?.stats || {}) }, recentEvents: Array.isArray(p?.recentEvents) ? p.recentEvents.slice(0, 30) : [] };
+      const rawContent = fs.readFileSync(this.storePath, 'utf8');
+      if (!rawContent || !rawContent.trim()) return base;
+      const p = JSON.parse(rawContent);
+      if (!p || typeof p !== 'object') return base;
+      return { ...base, ...p, running: false, activeBrains: [], stats: { ...base.stats, ...(p?.stats && typeof p.stats === 'object' ? p.stats : {}) }, recentEvents: Array.isArray(p?.recentEvents) ? p.recentEvents.slice(0, 30) : [] };
     } catch { return base; }
   }
 

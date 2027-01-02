@@ -193,3 +193,20 @@ test('SwarmContinuousOrchestrator handles empty config and initialization gracef
   assert.equal(startRes.ok, false);
   assert.equal(startRes.code, 'PROJECT_PATH_MISSING');
 });
+
+test('SwarmContinuousOrchestrator should handle undefined or null state configurations gracefully', async () => {
+  const tmpDir = path.join(os.tmpdir(), 'tunlink-swarm-state-' + Date.now());
+  fs.mkdirSync(tmpDir, { recursive: true });
+  const stateFile = path.join(tmpDir, 'swarm-24x7-state.json');
+  fs.writeFileSync(stateFile, '', 'utf8');
+  const orch = new SwarmContinuousOrchestrator({ dataDir: tmpDir, rootDir: tmpDir });
+  assert.strictEqual(orch.state.running, false);
+  assert.strictEqual(orch.state.cycleCount, 0);
+
+  fs.writeFileSync(stateFile, 'null', 'utf8');
+  const orch2 = new SwarmContinuousOrchestrator({ dataDir: tmpDir, rootDir: tmpDir });
+  assert.strictEqual(orch2.state.running, false);
+  assert.strictEqual(orch2.state.cycleCount, 0);
+
+  try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+});

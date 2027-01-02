@@ -491,3 +491,54 @@ test('autoReleaseMergedProject handles non-semver or empty version formats grace
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('validateAutoReleaseSafety handles empty or null input gracefully', () => {
+  const resNull = validateAutoReleaseSafety(null);
+  assert.strictEqual(resNull.ok, true);
+  assert.deepStrictEqual(resNull.blockedFiles, []);
+
+  const resEmpty = validateAutoReleaseSafety([]);
+  assert.strictEqual(resEmpty.ok, true);
+  assert.deepStrictEqual(resEmpty.blockedFiles, []);
+});
+
+test('validateAutoReleaseSafety blocks forbidden release paths like .env or vault files', () => {
+  const res = validateAutoReleaseSafety(['src/index.mjs', '.env', 'data/secrets.vault.json', 'cert.key']);
+  assert.strictEqual(res.ok, false);
+  assert.ok(res.blockedFiles.includes('.env'));
+  assert.ok(res.blockedFiles.includes('data/secrets.vault.json'));
+  assert.ok(res.blockedFiles.includes('cert.key'));
+});
+
+test('autoReleaseMergedProject rejects missing or non-existent projectPath', async () => {
+  const r1 = await autoReleaseMergedProject(null);
+  assert.strictEqual(r1.ok, false);
+  assert.strictEqual(r1.skipped, true);
+  assert.strictEqual(r1.reason, 'PROJECT_PATH_MISSING');
+
+  const r2 = await autoReleaseMergedProject({ projectPath: '' });
+  assert.strictEqual(r2.ok, false);
+  assert.strictEqual(r2.skipped, true);
+  assert.strictEqual(r2.reason, 'PROJECT_PATH_MISSING');
+
+  const r3 = await autoReleaseMergedProject({ projectPath: '/non/existent/path/xyz-12345' });
+  assert.strictEqual(r3.ok, false);
+  assert.strictEqual(r3.skipped, true);
+  assert.strictEqual(r3.reason, 'PROJECT_PATH_MISSING');
+});
+
+test('autoReleaseMergedProject skips when proposal has forbidden files', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-rel-'));
+  try {
+    const r = await autoReleaseMergedProject({
+      projectPath: tmpDir,
+      proposal: { changedFiles: ['.env'] }
+    });
+    assert.strictEqual(r.ok, false);
+    assert.strictEqual(r.skipped, true);
+    assert.strictEqual(r.reason, 'PROTECTED_OR_FORBIDDEN_FILE');
+    assert.ok(r.blockedFiles.includes('.env'));
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  }
+});
