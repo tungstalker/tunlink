@@ -56,3 +56,15 @@ test('defaultWorkspaceRootForProfile handles path traversal in profileId', () =>
     defaultWorkspaceRootForProfile('../etc');
   }, /Path traversal detected in profileId/);
 });
+
+test('normalizeProfileWorkspace handles large memory profiles and recent projects edge cases', () => {
+  const largeProjects = Array.from({ length: 30 }, (_, i) => ({
+    slug: `project-${i}`,
+    name: `Project ${i}`,
+    path: `/data/profiles/default/projects/project-${i}`,
+    updatedAt: new Date(Date.now() - i * 1000).toISOString()
+  }));
+  const res = normalizeProfileWorkspace({ activeProjectSlug: 'project-0', recentProjects: largeProjects }, { profileId: 'default' });
+  assert.equal(res.activeProjectSlug, 'project-0');
+  assert.equal(res.recentProjects.length, 20);
+});

@@ -75,12 +75,11 @@ export async function handleProfileSettingsRoutes(req, res, ctx = {}) {
     return true;
   }
 
-  if (!profileSettingsStore) {
-    sendJson(res, 503, { ok: false, code: 'PROFILE_SETTINGS_UNAVAILABLE', error: 'ProfileSettingsStore unavailable' });
-    return true;
-  }
-
   if (pathname === '/api/profiles/settings' && req.method === 'GET') {
+    if (!profileSettingsStore) {
+      sendJson(res, 503, { ok: false, code: 'PROFILE_SETTINGS_UNAVAILABLE', error: 'ProfileSettingsStore unavailable' });
+      return true;
+    }
     const profileId = resolveProfileId(req, ctx.url, {}, profileSessions);
     sendJson(res, 200, buildSettingsResponse(profileSettingsStore, registry, profileId));
     return true;
@@ -90,6 +89,10 @@ export async function handleProfileSettingsRoutes(req, res, ctx = {}) {
     const body = await readJsonBody(req).catch(() => null);
     if (!body || typeof body !== 'object') {
       sendJson(res, 400, { ok: false, code: 'INVALID_JSON_BODY', error: 'Malformed or non-object JSON body' });
+      return true;
+    }
+    if (!profileSettingsStore) {
+      sendJson(res, 503, { ok: false, code: 'PROFILE_SETTINGS_UNAVAILABLE', error: 'ProfileSettingsStore unavailable' });
       return true;
     }
     const profileId = resolveProfileId(req, ctx.url, body, profileSessions);

@@ -260,3 +260,12 @@ test('escalation-bridge robustness for malformed helpRequests store without crea
   assert.strictEqual(res.ok, false);
   assert.strictEqual(res.created, false);
 });
+
+test('escalation-bridge explicit strike count verification for strict equality', () => {
+  const tracker = new EvolutionStrikeTracker({ maxStrikes: 2 });
+  const first = tracker.recordFailure('strict-task', { reason: 'test-reason' });
+  assert.strictEqual(first.strikes, 1);
+  const second = tracker.recordFailure('strict-task', { reason: 'test-reason-2' });
+  assert.strictEqual(second.strikes, 2);
+  assert.strictEqual(second.shouldEscalate, true);
+});

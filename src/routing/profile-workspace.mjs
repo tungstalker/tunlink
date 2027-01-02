@@ -60,7 +60,7 @@ export function diagnosePeerHealerHealth({ status = 'ok', latencyMs = 0, error =
 }
 
 export function defaultWorkspaceRootForProfile(profileId = 'default', dataDir = '') {
-  if (typeof profileId !== 'string' && typeof profileId !== 'number') {
+  if (profileId === null || profileId === undefined || (typeof profileId !== 'string' && typeof profileId !== 'number')) {
     return path.resolve(dataDir ? String(dataDir) : path.resolve(process.cwd(), 'data'), 'profiles', 'default', 'projects');
   }
   const rawIdStr = String(profileId || '').trim();
