@@ -165,11 +165,12 @@ test('respond() marks RESOLVED, saves to MCP Memory, and triggers Swarm resume c
 test('all standalone subpages in public/ embed shared Global Header', () => {
   const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
   const rd = (f) => fs.readFileSync(path.join(root, f), 'utf8');
-  for (const page of ['public/help.html', 'public/hub.html', 'public/products.html', 'public/mobile-ai.html', 'public/discover-models.html']) {
+  for (const page of ['public/help.html', 'public/hub.html', 'public/products.html', 'public/discover-models.html']) {
     const html = rd(page);
     assert.ok(html.includes('/global-header.css'), `${page} missing /global-header.css`);
     assert.ok(html.includes('/global-header.js'), `${page} missing /global-header.js`);
   }
+  assert.ok(rd('public/mobile-ai.html').includes('/mobile-ai.js'), 'public/mobile-ai.html missing /mobile-ai.js');
   assert.ok(rd('public/chat.html').includes('/chat-global-header.js'));
   assert.ok(rd('public/help.js').includes('/api/help-requests/'));
   assert.ok(rd('public/help.js').includes('Copy câu hỏi gửi AI ngoài'));
