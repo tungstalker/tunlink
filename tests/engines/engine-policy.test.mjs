@@ -70,3 +70,15 @@ test('sanitizeEnginePublicView removes sensitive keys and exposes key state', ()
   assert.equal(sanitized.api_key_state, 'SET');
   assert.equal(sanitized.api_key, undefined);
 });
+
+test('redactAuthHeaders handles object input recursively', () => {
+  const input = {
+    headers: { Authorization: 'Bearer secret123' },
+    nested: { api_key: 'secret123' },
+    data: 'Bearer secret123'
+  };
+  const redacted = redactAuthHeaders(input, ['secret123']);
+  assert.strictEqual(redacted.headers.Authorization, '[REDACTED]');
+  assert.strictEqual(redacted.nested.api_key, '[REDACTED]');
+  assert.strictEqual(redacted.data, 'Bearer [REDACTED]');
+});

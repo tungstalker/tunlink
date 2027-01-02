@@ -281,6 +281,8 @@ export function redactAuthHeaders(input, extraSecrets = []) {
         out[k] = '[REDACTED]';
       } else if (typeof v === 'string') {
         out[k] = redactAuthHeaders(v, secrets);
+      } else if (v !== null && typeof v === 'object') {
+        out[k] = redactAuthHeaders(v, secrets);
       } else {
         out[k] = v;
       }

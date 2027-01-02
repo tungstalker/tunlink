@@ -68,11 +68,24 @@
     root.querySelector('#ovd-run-now')?.addEventListener('click', runNow);
   }
 
+  async function robustFetch(url, options = {}, retries = 3) {
+    for (let i = 0; i < retries; i++) {
+      try {
+        const resp = await fetch(url, options);
+        if (resp.ok) return await resp.json();
+        if (resp.status >= 500) throw new Error('Server Error');
+        return { error: 'Client Error', status: resp.status };
+      } catch (e) {
+        if (i === retries - 1) throw e;
+        await new Promise(r => setTimeout(r, Math.pow(2, i) * 100));
+      }
+    }
+  }
+
   async function load() {
     try {
-      const resp = await fetch('/api/daily-tasks/overnight');
-      const data = await resp.json();
-      if (resp.ok && data.ok) { curState = data; render(); }
+      const data = await robustFetch('/api/daily-tasks/overnight');
+      if (data && data.ok) { curState = data; render(); }
     } catch {}
   }
 
