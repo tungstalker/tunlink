@@ -26,8 +26,9 @@ function wrapHandler(handlerName, fn) {
 }
 
 export async function handleHealthRoutes(req, res, ctx = {}) {
+  if (!ctx || typeof ctx !== 'object') return false;
   if (ctx.phase && ctx.phase !== 'public') return false;
-  const pathname = ctx.pathname ?? '';
+  const pathname = typeof ctx.pathname === 'string' ? ctx.pathname : '';
 
   if (req.method === 'GET' && (pathname === '/api/health' || pathname === '/health')) {
     let bootIdentityData = { mismatch: false, reason: '', error: '' };

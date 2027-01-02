@@ -307,3 +307,74 @@ test('handleArchRoutes - peer phase: revoke DELETE endpoint', async () => {
   assert.equal(data.ok, true);
   assert.equal(data.revokedCount, 2);
 });
+
+test('handleArchRoutes - edge case: null or invalid ctx/req/res arguments', async () => {
+  const handled1 = await handleArchRoutes(null, null, null);
+  assert.equal(handled1, false);
+  const handled2 = await handleArchRoutes({}, {}, null);
+  assert.equal(handled2, false);
+});
+
+test('handleArchRoutes - auth phase: POST /api/admin/arch-link with non-string swarmPassword and readJsonBody rejection fallback', async () => {
+  const req = { method: 'POST', headers: {} };
+  const res = createMockRes();
+  let sentJsonCalled = false;
+  let verifiedPassword = null;
+  const ctx = {
+    phase: 'auth',
+    pathname: '/api/admin/arch-link',
+    clientIp: '127.0.0.1',
+    readJsonBody: async () => { throw new Error('Invalid JSON'); },
+    verifyArchLinkSwarmPassword: (params) => {
+      verifiedPassword = params.swarmPassword;
+      return { ok: false, status: 401, code: 'INVALID_PASSWORD', error: 'Missing password', remainingAttempts: 2 };
+    },
+    archLinkManager: {
+      getAuditLog: () => [{ action: 'failed_auth' }]
+    },
+    sendJson(resObj, status, payload) {
+      sentJsonCalled = true;
+      resObj.writeHead(status, { 'Content-Type': 'application/json' });
+      resObj.end(JSON.stringify(payload));
+    }
+  };
+
+  const handled = await handleArchRoutes(req, res, ctx);
+  assert.equal(handled, true);
+  assert.equal(sentJsonCalled, true);
+  assert.equal(res.getStatus(), 401);
+  assert.equal(verifiedPassword, undefined);
+  const data = JSON.parse(res.getBody());
+  assert.equal(data.ok, false);
+  assert.equal(data.code, 'INVALID_PASSWORD');
+});
+
+test('handleArchRoutes - auth phase: POST /api/admin/arch-link with non-string swarmPassword type (number/object/null)', async () => {
+  for (const badPassword of [12345, { secret: 'bad' }, null, [1, 2], true]) {
+    const req = { method: 'POST', headers: {} };
+    const res = createMockRes();
+    let lastChecked = null;
+    const ctx = {
+      phase: 'auth',
+      pathname: '/api/admin/arch-link',
+      clientIp: '10.0.0.1',
+      readJsonBody: async () => ({ swarmPassword: badPassword }),
+      verifyArchLinkSwarmPassword: (params) => {
+        lastChecked = params.swarmPassword;
+        return { ok: false, status: 401, code: 'INVALID_PASSWORD', error: 'Invalid password type' };
+      },
+      archLinkManager: {
+        getAuditLog: () => []
+      },
+      sendJson(resObj, status, payload) {
+        resObj.writeHead(status, { 'Content-Type': 'application/json' });
+        resObj.end(JSON.stringify(payload));
+      }
+    };
+
+    const handled = await handleArchRoutes(req, res, ctx);
+    assert.equal(handled, true);
+    assert.equal(res.getStatus(), 401);
+    assert.equal(lastChecked, badPassword);
+  }
+});

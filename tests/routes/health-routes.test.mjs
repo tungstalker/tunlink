@@ -2,71 +2,60 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { handleHealthRoutes } from '../../src/routes/health-routes.mjs';
 
-test('health-routes handles /api/health successfully', async () => {
-  let statusCode = 0;
+test('handleHealthRoutes - handles public health check successfully', async () => {
+  let sentStatus = 0;
   let sentBody = null;
-  let sentHeaders = null;
-
   const req = { method: 'GET' };
   const res = {
-    headersSent: false,
-    writeHead(code, headers) {
-      statusCode = code;
-      sentHeaders = headers;
-    },
-    end(body) {
-      sentBody = body;
-    }
+    headersSent: false
   };
-
   const ctx = {
     phase: 'public',
     pathname: '/api/health',
     appVersion: '1.0.0',
     serverBootId: 'boot-123',
-    serverStartedAt: 123456789,
-    getOsUsername: () => 'testuser',
+    serverStartedAt: Date.now(),
+    readBootIdentity: () => ({ mismatch: false, reason: '', error: '' }),
     detectAdminPrivileged: async () => ({ admin_privileged: true, method: 'sudo' }),
-    getMachineHardwareId: () => 'mach-1',
-    computePhysicalHostId: () => 'host-1',
-    tunnel: { getActivePublicUrl: () => 'http://localhost' },
-    readBootIdentity: () => ({ mismatch: false, reason: '', digest: 'abc' }),
-    readDiskHealth: () => ({ level: 'healthy', volumes: [], warnings: [] }),
-    sendJson: (resObj, code, data, headers) => {
-      statusCode = code;
-      sentBody = JSON.stringify(data);
-      sentHeaders = headers;
+    readDiskHealth: () => ({ level: 'ok', volumes: [], warnings: [], error: '' }),
+    getOsUsername: () => 'testuser',
+    getMachineHardwareId: () => 'mach-123',
+    computePhysicalHostId: () => 'host-123',
+    tunnel: { getActivePublicUrl: () => 'http://localhost:8080' },
+    sendJson: (r, status, data) => {
+      sentStatus = status;
+      sentBody = data;
     }
   };
 
   const handled = await handleHealthRoutes(req, res, ctx);
   assert.equal(handled, true);
-  assert.equal(statusCode, 200);
-  const parsed = JSON.parse(sentBody);
-  assert.equal(parsed.status, 'ok');
-  assert.equal(parsed.bootIdentity.digest, 'abc');
+  assert.equal(sentStatus, 200);
+  assert.equal(sentBody.ok, true);
+  assert.equal(sentBody.app, 'TunLink');
+  assert.equal(sentBody.admin_privileged, true);
 });
 
-test('health-routes catches boot identity mismatch and returns IDENTITY_MISMATCH', async () => {
-  let statusCode = 0;
+test('handleHealthRoutes - handles identity mismatch with 500 error', async () => {
+  let sentStatus = 0;
   let sentBody = null;
-
   const req = { method: 'GET' };
-  const res = {};
+  const res = {
+    headersSent: false
+  };
   const ctx = {
     phase: 'public',
-    pathname: '/api/health',
-    readBootIdentity: () => ({ mismatch: true, reason: 'Identity signature invalid' }),
-    sendJson: (resObj, code, data) => {
-      statusCode = code;
-      sentBody = JSON.stringify(data);
+    pathname: '/health',
+    readBootIdentity: () => ({ mismatch: true, reason: 'Disk hash mismatch', error: '' }),
+    sendJson: (r, status, data) => {
+      sentStatus = status;
+      sentBody = data;
     }
   };
 
   const handled = await handleHealthRoutes(req, res, ctx);
   assert.equal(handled, true);
-  assert.equal(statusCode, 500);
-  const parsed = JSON.parse(sentBody);
-  assert.equal(parsed.ok, false);
-  assert.equal(parsed.error.code, 'IDENTITY_MISMATCH');
+  assert.equal(sentStatus, 500);
+  assert.equal(sentBody.ok, false);
+  assert.equal(sentBody.error.code, 'IDENTITY_MISMATCH');
 });

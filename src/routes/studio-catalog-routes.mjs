@@ -63,14 +63,14 @@ export async function handleStudioCatalogRoutes(req, res, ctx = {}) {
   }
   if (req.method === 'POST' && pathname === '/api/studio/tool-benchmarks/run') {
     try {
-      const body = await readJsonBody(req).catch(() => ({}));
+      const body = await readJsonBody(req);
       const cleanId = String(body?.toolId || '').trim().toLowerCase();
-      if (cleanId) {
-        const result = await runToolBenchmark(cleanId, { dataDir });
-        sendJson(res, 200, { ok: true, result, leaderboard: getBestToolByCategory(dataDir) });
-      } else {
-        sendJson(res, 200, await runAllInstalledBenchmarks({ dataDir }));
+      if (!cleanId) {
+        sendJson(res, 400, { ok: false, error: 'Thiếu tham số toolId.' });
+        return true;
       }
+      const result = await runToolBenchmark(cleanId, { dataDir });
+      sendJson(res, 200, { ok: true, result, leaderboard: getBestToolByCategory(dataDir) });
     } catch (err) {
       sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi benchmark công cụ.' });
     }
@@ -79,7 +79,15 @@ export async function handleStudioCatalogRoutes(req, res, ctx = {}) {
   if (req.method === 'POST' && pathname === '/api/studio/tool-benchmarks/rate') {
     try {
       const body = await readJsonBody(req);
-      const record = rateTool({ toolId: body?.toolId, rating: body?.rating, note: body?.note || '', dataDir });
+      if (!body?.toolId) {
+        sendJson(res, 400, { ok: false, error: 'Thiếu tham số toolId.' });
+        return true;
+      }
+      if (body?.rating == null) {
+        sendJson(res, 400, { ok: false, error: 'Thiếu tham số rating.' });
+        return true;
+      }
+      const record = rateTool({ toolId: body.toolId, rating: body.rating, note: body?.note || '', dataDir });
       sendJson(res, 200, { ok: true, record, leaderboard: getBestToolByCategory(dataDir) });
     } catch (err) {
       sendJson(res, 400, { ok: false, error: err?.message || 'Lỗi đánh giá công cụ.' });

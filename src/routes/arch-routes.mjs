@@ -1,4 +1,7 @@
 export async function handleArchRoutes(req, res, ctx = {}) {
+  if (!req || !res || !ctx || typeof ctx !== 'object') {
+    return false;
+  }
   const phase = ctx.phase || '';
 
   // Phase: pre-auth (must execute BEFORE auth, cookies, host checks, slot gateway, hub & SPA fallback)

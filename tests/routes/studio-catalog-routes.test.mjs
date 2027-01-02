@@ -129,6 +129,104 @@ test('POST /api/studio/tool-benchmarks/run executes benchmark successfully', asy
   assert.equal(resData.body.result.toolId, 'tool-1');
 });
 
+test('POST /api/studio/tool-benchmarks/run returns 400 when readJsonBody throws', async () => {
+  const { req, res, ctx, getResult } = createMockContext({
+    pathname: '/api/studio/tool-benchmarks/run'
+  });
+  req.method = 'POST';
+  ctx.readJsonBody = async () => { throw new Error('Invalid JSON body'); };
+  const handled = await handleStudioCatalogRoutes(req, res, ctx);
+  assert.equal(handled, true);
+  const resData = getResult();
+  assert.equal(resData.status, 400);
+  assert.equal(resData.body.ok, false);
+  assert.equal(resData.body.error, 'Invalid JSON body');
+});
+
+test('POST /api/studio/tool-benchmarks/run returns 400 when toolId is missing', async () => {
+  const { req, res, ctx, getResult } = createMockContext({
+    pathname: '/api/studio/tool-benchmarks/run'
+  });
+  req.method = 'POST';
+  ctx.readJsonBody = async () => ({});
+  const handled = await handleStudioCatalogRoutes(req, res, ctx);
+  assert.equal(handled, true);
+  const resData = getResult();
+  assert.equal(resData.status, 400);
+  assert.equal(resData.body.ok, false);
+  assert.equal(resData.body.error, 'Thiếu tham số toolId.');
+});
+
+test('POST /api/studio/tool-benchmarks/rate returns 400 when toolId is missing', async () => {
+  const { req, res, ctx, getResult } = createMockContext({
+    pathname: '/api/studio/tool-benchmarks/rate'
+  });
+  req.method = 'POST';
+  ctx.readJsonBody = async () => ({ rating: 5 });
+  const handled = await handleStudioCatalogRoutes(req, res, ctx);
+  assert.equal(handled, true);
+  const resData = getResult();
+  assert.equal(resData.status, 400);
+  assert.equal(resData.body.ok, false);
+  assert.equal(resData.body.error, 'Thiếu tham số toolId.');
+});
+
+test('POST /api/studio/tool-benchmarks/rate returns 400 when rating is missing', async () => {
+  const { req, res, ctx, getResult } = createMockContext({
+    pathname: '/api/studio/tool-benchmarks/rate'
+  });
+  req.method = 'POST';
+  ctx.readJsonBody = async () => ({ toolId: 'tool-1' });
+  const handled = await handleStudioCatalogRoutes(req, res, ctx);
+  assert.equal(handled, true);
+  const resData = getResult();
+  assert.equal(resData.status, 400);
+  assert.equal(resData.body.ok, false);
+  assert.equal(resData.body.error, 'Thiếu tham số rating.');
+});
+
+test('POST /api/studio/tool-benchmarks/rate returns 400 when readJsonBody throws', async () => {
+  const { req, res, ctx, getResult } = createMockContext({
+    pathname: '/api/studio/tool-benchmarks/rate'
+  });
+  req.method = 'POST';
+  ctx.readJsonBody = async () => { throw new Error('Parse error'); };
+  const handled = await handleStudioCatalogRoutes(req, res, ctx);
+  assert.equal(handled, true);
+  const resData = getResult();
+  assert.equal(resData.status, 400);
+  assert.equal(resData.body.ok, false);
+  assert.equal(resData.body.error, 'Parse error');
+});
+
+test('POST /api/studio/tool-benchmarks/pipeline returns 400 when readJsonBody throws', async () => {
+  const { req, res, ctx, getResult } = createMockContext({
+    pathname: '/api/studio/tool-benchmarks/pipeline'
+  });
+  req.method = 'POST';
+  ctx.readJsonBody = async () => { throw new Error('Bad request'); };
+  const handled = await handleStudioCatalogRoutes(req, res, ctx);
+  assert.equal(handled, true);
+  const resData = getResult();
+  assert.equal(resData.status, 400);
+  assert.equal(resData.body.ok, false);
+  assert.equal(resData.body.error, 'Bad request');
+});
+
+test('POST /api/studio/tool-benchmarks/pipeline executes successfully', async () => {
+  const { req, res, ctx, getResult } = createMockContext({
+    pathname: '/api/studio/tool-benchmarks/pipeline'
+  });
+  req.method = 'POST';
+  ctx.readJsonBody = async () => ({ pipeline: 'default', input: 'test-input' });
+  const handled = await handleStudioCatalogRoutes(req, res, ctx);
+  assert.equal(handled, true);
+  const resData = getResult();
+  assert.equal(resData.status, 200);
+  assert.equal(resData.body.ok, true);
+  assert.equal(resData.body.output, 'result-test-input');
+});
+
 test('POST /api/studio/tool-benchmarks/rate rates tool successfully', async () => {
   const { req, res, ctx, getResult } = createMockContext({
     pathname: '/api/studio/tool-benchmarks/rate'
