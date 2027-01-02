@@ -542,3 +542,24 @@ test('autoReleaseMergedProject skips when proposal has forbidden files', async (
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
   }
 });
+
+test('validateAutoReleaseSafety allows safe files and blocks frozen/forbidden files', () => {
+  const safeRes = validateAutoReleaseSafety(['src/evolution/custom-modules.mjs', 'public/app.js']);
+  assert.equal(safeRes.ok, true);
+  assert.deepEqual(safeRes.blockedFiles, []);
+
+  const blockedRes = validateAutoReleaseSafety(['src/auth.mjs', 'data/users.json', '.env']);
+  assert.equal(blockedRes.ok, false);
+  assert.ok(blockedRes.blockedFiles.length > 0);
+});
+
+test('autoReleaseMergedProject handles empty or invalid project path gracefully', async () => {
+  const resNull = await autoReleaseMergedProject(null);
+  assert.equal(resNull.ok, false);
+  assert.equal(resNull.skipped, true);
+
+  const resEmpty = await autoReleaseMergedProject({ projectPath: '' });
+  assert.equal(resEmpty.ok, false);
+  assert.equal(resEmpty.skipped, true);
+  assert.equal(resEmpty.reason, 'PROJECT_PATH_MISSING');
+});

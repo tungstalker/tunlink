@@ -82,7 +82,7 @@ export function buildUnifiedProjectsList({
 
   for (const node of Array.isArray(nodes) ? nodes : []) {
     if (!node || typeof node !== 'object') continue;
-    const hostNodeId = String(node.nodeId || '').trim();
+    const hostNodeId = String(node.nodeId || node.id || '').trim();
     if (!hostNodeId) continue;
     const meta = {
       hostNodeId,
@@ -144,6 +144,7 @@ export function buildUnifiedProjectsList({
  * HTTP route handler for `GET /api/projects/unified` and `GET /api/studio/projects`.
  */
 export async function handleUnifiedProjectsRoutes(req, res, ctx = {}) {
+  if (!req || !res) return false;
   if (ctx.phase && ctx.phase !== 'auth') return false;
   const pathname = ctx.pathname ?? '';
   if (req.method !== 'GET' || (pathname !== '/api/projects/unified' && pathname !== '/api/studio/projects')) {

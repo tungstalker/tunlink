@@ -7,6 +7,7 @@ import { queryGuideLibraryForAi } from '../guide-library.mjs';
 import { DIRECT_MODE_ANTI_FABRICATION_RULE } from '../routing/index.mjs';
 
 export function buildDirectSystemPrompt(options = {}) {
+  const safeOpts = (options && typeof options === 'object') ? options : {};
   const {
     nodeName = '',
     instruction = '',
@@ -24,7 +25,7 @@ export function buildDirectSystemPrompt(options = {}) {
     memoryHint = '',
     liveTelemetryHint = '',
     activeProfileContextHint = ''
-  } = options || {};
+  } = safeOpts;
   const safeInstruction = String(instruction || '');
   if (safeInstruction.length > 500000) {
     throw new Error('Instruction exceeds maximum allowed length of 500,000 characters');

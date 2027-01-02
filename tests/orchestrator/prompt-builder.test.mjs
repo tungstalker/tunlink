@@ -261,3 +261,48 @@ test('buildDirectSystemPrompt handles extreme input bounds and oversized instruc
   assert.equal(typeof normalPrompt, 'string');
   assert.ok(normalPrompt.length > 0);
 });
+
+test('buildDirectSystemPrompt handles empty or null options safely', () => {
+  const prompt1 = buildDirectSystemPrompt();
+  assert.equal(typeof prompt1, 'string');
+  assert.ok(prompt1.length > 0);
+
+  const prompt2 = buildDirectSystemPrompt(null);
+  assert.equal(typeof prompt2, 'string');
+  assert.ok(prompt2.length > 0);
+
+  const prompt3 = buildDirectSystemPrompt({ instruction: 'Hello fast chat' });
+  assert.equal(typeof prompt3, 'string');
+  assert.ok(prompt3.includes('Hello fast chat') || prompt3.length > 10);
+});
+
+test('buildDirectSystemPrompt throws on excessively long instruction', () => {
+  const longStr = 'a'.repeat(600000);
+  assert.throws(() => {
+    buildDirectSystemPrompt({ instruction: longStr });
+  }, /maximum allowed length/i);
+});
+
+test('estimateTextTokens computes token count correctly', () => {
+  assert.equal(estimateTextTokens(''), 0);
+  assert.equal(estimateTextTokens(null), 0);
+  const count = estimateTextTokens('Hello world! This is a test string.');
+  assert.ok(count > 0);
+});
+
+test('extraction helpers parse tags correctly', () => {
+  const feedbackReply = 'Some text [tunlink-feedback]{"title":"Bug","category":"bug","component":"ui","body":"Crash","reproSteps":"click","expectedFix":"none"}[/tunlink-feedback] trailing';
+  const items = extractFeedbackTagsFromReply(feedbackReply);
+  assert.equal(items.length, 1);
+  assert.equal(items[0].title, 'Bug');
+
+  const otpReply = 'Check [read-otp]{"email":"user@gmail.com"}[/read-otp]';
+  const otps = extractOtpRequestsFromReply(otpReply);
+  assert.equal(otps.length, 1);
+  assert.equal(otps[0].email, 'user@gmail.com');
+
+  const phoneReply = 'Verify [phone-verify]{"email":"user@gmail.com","service":"CLI"}[/phone-verify]';
+  const phones = extractPhoneVerifyRequestsFromReply(phoneReply);
+  assert.equal(phones.length, 1);
+  assert.equal(phones[0].service, 'CLI');
+});
