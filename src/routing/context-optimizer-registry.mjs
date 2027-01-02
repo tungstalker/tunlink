@@ -129,7 +129,7 @@ export function probeRemGraphAvailability({
     hasMcp,
     binaryPath,
     mcpSource,
-    reason: isValidHop ? '' : 'REMGRAPH_NOT_INSTALLED_OR_INVALID_MCP'
+    reason: isValidHop ? '' : 'REMGRAPH_NOT_INSTALLED'
   };
   if (isDefaultCall) _remGraphProbeCache = { at: now, value: result };
   return result;
@@ -301,7 +301,7 @@ export class ContextOptimizerRegistry {
         const fallbackProvider = this.has('none') ? 'none' : norm.provider;
         if (isCustomLogger || !this._warnedFallback) {
           if (!isCustomLogger) this._warnedFallback = true;
-          logger?.warn?.('[ContextOptimizer] provider="rem-graph" duoc bat nhung khong tim thay binary/MCP RemGraph hop le tren may — tu dong fallback ve provider="' + fallbackProvider + '".');
+          logger?.warn?.('[ContextOptimizer] provider="rem-graph" được bật nhưng không tìm thấy binary/MCP RemGraph hợp lệ trên máy — tự động fallback về provider="' + fallbackProvider + '".');
         }
         return {
           active: false,
@@ -309,10 +309,10 @@ export class ContextOptimizerRegistry {
           provider: fallbackProvider,
           requestedProvider: norm.provider,
           fallbackReason: avail?.reason || 'REMGRAPH_NOT_INSTALLED',
-          warning: 'RemGraph chua duoc cai dat tren may (thieu binary/MCP hop le) — da fallback an toan ve provider="' + fallbackProvider + '".',
+          warning: 'RemGraph chưa được cài đặt trên máy (thiếu binary/MCP hợp lệ) — đã fallback an toàn về provider="' + fallbackProvider + '".',
           mode: norm.mode,
           adapter: this.get(fallbackProvider) || this.get('none'),
-          label: 'Tat (RemGraph chua cai)'
+          label: 'Tắt (RemGraph chưa cài)'
         };
       }
     }
