@@ -137,11 +137,12 @@ export class SwarmContinuousOrchestrator {
   }
 
   async _safeCall(fn, fallback = null) {
+    if (typeof fn !== 'function') return fallback;
     try {
       const res = await fn();
       return res !== undefined ? res : fallback;
     } catch (err) {
-      this._logEvent(String(err?.message || err));
+      this._logEvent(`SAFE_CALL_ERR: ${String(err?.message || err).slice(0, 100)}`);
       return fallback;
     }
   }

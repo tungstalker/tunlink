@@ -124,15 +124,19 @@
       document.addEventListener('click', (e) => {
         const tabBtn = e.target.closest('[data-hp-tab]');
         if (!tabBtn) return;
-        const targetTab = tabBtn.getAttribute('data-hp-tab');
+        
+        // Prevent redundant clicks
+        if (tabBtn.classList.contains('active')) return;
+
         document.querySelectorAll('.hp-tab').forEach(b => {
           b.classList.remove('active');
           b.setAttribute('aria-selected', 'false');
         });
         tabBtn.classList.add('active');
         tabBtn.setAttribute('aria-selected', 'true');
-        if (window.switchHelpTab) {
-          window.switchHelpTab(targetTab);
+        
+        if (typeof window.switchHelpTab === 'function') {
+          window.switchHelpTab(tabBtn.getAttribute('data-hp-tab'));
         }
       });
 

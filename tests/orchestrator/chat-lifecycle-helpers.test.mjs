@@ -558,3 +558,78 @@ describe('chat-lifecycle-helpers edge case assertions', () => {
     assert.equal(formatRelativeShortTime('invalid'), '');
   });
 });
+
+describe('chat-lifecycle-helpers concurrent execution', () => {
+  it('runs multiple turns concurrently and returns independent results', async () => {
+    const [a, b, c] = await Promise.all([
+      executeChatLifecycleTurn(async () => 'first'),
+      executeChatLifecycleTurn(async () => 42),
+      executeChatLifecycleTurn(async () => ({ ok: true }))
+    ]);
+    assert.equal(a.success, true);
+    assert.equal(a.result, 'first');
+    assert.equal(b.success, true);
+    assert.equal(b.result, 42);
+    assert.equal(c.success, true);
+    assert.deepEqual(c.result, { ok: true });
+  });
+
+  it('isolates failures between concurrent turns', async () => {
+    const [ok, fail] = await Promise.all([
+      executeChatLifecycleTurn(async () => 'fine'),
+      executeChatLifecycleTurn(async () => { throw new Error('boom'); })
+    ]);
+    assert.equal(ok.success, true);
+    assert.equal(ok.result, 'fine');
+    assert.equal(fail.success, false);
+    assert.equal(fail.error.message, 'boom');
+  });
+
+  it('handles concurrent aborts independently', async () => {
+    const c1 = new AbortController();
+    const c2 = new AbortController();
+    const p1 = executeChatLifecycleTurn(
+      ({ signal }) => new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => reject(new Error('aborted-1')));
+        setTimeout(() => resolve('late-1'), 500);
+      }),
+      { signal: c1.signal }
+    );
+    const p2 = executeChatLifecycleTurn(
+      ({ signal }) => new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => reject(new Error('aborted-2')));
+        setTimeout(() => resolve('late-2'), 500);
+      }),
+      { signal: c2.signal }
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    c1.abort();
+    const [r1, r2] = await Promise.all([p1, (async () => { await new Promise((r) => setTimeout(r, 20)); c2.abort(); return p2; })()]);
+    assert.equal(r1.success, false);
+    assert.equal(r2.success, false);
+  });
+});
+
+describe('normalizeLifecycleError health monitor edge cases', () => {
+  it('marks healthMonitorFail true when error code already ERR_HEALTH_MONITOR_FAIL', () => {
+    const err = new Error('peer health');
+    err.code = 'ERR_HEALTH_MONITOR_FAIL';
+    const res = normalizeLifecycleError(err);
+    assert.equal(res.code, 'ERR_HEALTH_MONITOR_FAIL');
+    assert.equal(res.healthMonitorFail, true);
+    assert.equal(res.retryable, true);
+  });
+
+  it('does not override an existing code when healthMonitorFail option is true', () => {
+    const err = new Error('x');
+    err.code = 'ERR_CUSTOM_CODE';
+    const res = normalizeLifecycleError(err, { healthMonitorFail: true });
+    assert.equal(res.code, 'ERR_CUSTOM_CODE');
+    assert.equal(res.healthMonitorFail, true);
+  });
+
+  it('returns retryable true for health-related message without option', () => {
+    const res = normalizeLifecycleError(new Error('health check degraded'));
+    assert.equal(res.retryable, true);
+  });
+});

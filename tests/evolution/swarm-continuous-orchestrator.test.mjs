@@ -219,3 +219,17 @@ test('SwarmContinuousOrchestrator handles edge cases with robust fallback and sa
   const disc = await orchestrator._discoverWithDualBrains({ rootAbs: '', brains: null, cycleNum: 1, cfg: {} });
   assert.equal(disc, 0);
 });
+
+test('SwarmContinuousOrchestrator defensive state handling', async () => {
+  const { SwarmContinuousOrchestrator } = await import('../../src/evolution/swarm-continuous-orchestrator.mjs');
+  const orchestrator = new SwarmContinuousOrchestrator({ dataDir: './data/test-tmp' });
+  
+  // Test _safeCall with invalid input
+  const res = await orchestrator._safeCall(null, 'fallback');
+  assert.strictEqual(res, 'fallback');
+
+  // Test state initialization
+  const status = orchestrator.getStatus();
+  assert.strictEqual(status.running, false);
+  assert.ok(Array.isArray(status.activeBrains));
+});
