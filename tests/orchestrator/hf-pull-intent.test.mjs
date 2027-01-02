@@ -37,3 +37,8 @@ test('stitchContinuationText stitches', () => {
   assert.strictEqual(stitchContinuationText('abc', ''), 'abc');
   assert.strictEqual(stitchContinuationText('', 'def'), 'def');
 });
+
+test('hf-pull-intent additional defensive validation tests', () => {
+  assert.strictEqual(parseDirectOllamaPullIntent('hello world'), null);
+  assert.strictEqual(extractPreferredQuantFromText('Q4_K_M'), 'Q4_K_M');
+});

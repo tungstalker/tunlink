@@ -60,7 +60,11 @@ export function hasSimulatedSystemTable(text = '') {
     const full = `${h}\n${b}`;
 
     // Disk (df -h) table
-    if (/(?:filesystem|mount(?:ed)?|ổ\s*đĩa|phân\s*vùng)/i.test(h) && /(?:size|used|avail|use%|used%|còn\s*trống|đã\s*dùng|khả\s*dụng)/i.test(h)) {
+    if (/(?:filesystem|mount(?:ed)? on|ổ\s*đĩa|phân\s*vùng|1k-blocks)/i.test(h) && /(?:size|used|avail|use%|used%|còn\s*trống|đã\s*dùng|khả\s*dụng|available)/i.test(h)) {
+      return true;
+    }
+    // Fallback: detect disk table by full text even if header wording differs
+    if (/(?:filesystem|mounted\s+on)/i.test(full) && /(?:size|used|avail|use%)/i.test(full) && /\/dev\//i.test(full)) {
       return true;
     }
     // GPU (nvidia-smi) table

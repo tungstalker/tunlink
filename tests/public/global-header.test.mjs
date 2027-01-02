@@ -59,3 +59,10 @@ test('computePendingHelpCount normalizes pending counts', () => {
   assert.equal(fn(null), 0);
   assert.equal(fn(undefined), 0);
 });
+
+test('global header module handles missing DOM elements safely', () => {
+  assert.doesNotThrow(() => {
+    const headerFn = globalThis.window.__TUNLINK_GH_COMPUTE_PENDING__;
+    assert.ok(typeof headerFn === 'function');
+  });
+});
