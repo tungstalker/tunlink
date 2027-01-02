@@ -58,6 +58,7 @@ describe('pruneProjectsWithMissingFolders', () => {
       fsExistsSync: () => true
     });
     assert.equal(result.projects.length, 1);
+    assert.equal(result.removed.length, 0);
   });
 
   it('handles fsExistsSync throwing an error', () => {
@@ -633,3 +634,11 @@ describe('normalizeLifecycleError health monitor edge cases', () => {
     assert.equal(res.retryable, true);
   });
 });
+
+it('pruneProjectsWithMissingFolders handles non-object entries in the list', () => {
+    const result = pruneProjectsWithMissingFolders([123, 'string', { id: 'p1', path: '/x' }], {
+      fsExistsSync: () => true
+    });
+    assert.equal(result.projects.length, 1);
+    assert.equal(result.removed.length, 0);
+  });

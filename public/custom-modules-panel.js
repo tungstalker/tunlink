@@ -7,6 +7,49 @@
 
   const esc = (s) => (typeof window.escapeHtml === 'function' ? window.escapeHtml(s) : String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'));
   let state = { dir: 'custom-modules', modules: [], invalid: [], owner_dev_mode: false };
+  let circuitState = { failures: 0, openUntil: 0 };
+  const CIRCUIT_THRESHOLD = 3;
+  const CIRCUIT_COOLDOWN_MS = 10000;
+
+  function isCircuitOpen() {
+    return Date.now() < circuitState.openUntil;
+  }
+
+  async function robustFetch(url, options, retries = 3) {
+    if (isCircuitOpen()) {
+      throw new Error('Circuit breaker open');
+    }
+    let lastErr;
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      try {
+        const resp = await fetch(url, options);
+        if (!resp.ok) {
+          circuitState.failures += 1;
+          if (circuitState.failures >= CIRCUIT_THRESHOLD) {
+            circuitState.openUntil = Date.now() + CIRCUIT_COOLDOWN_MS;
+          }
+          if (attempt < retries) {
+            await new Promise((r) => setTimeout(r, Math.pow(2, attempt) * 100));
+            continue;
+          }
+          return resp;
+        }
+        circuitState.failures = 0;
+        return resp;
+      } catch (err) {
+        lastErr = err;
+        circuitState.failures += 1;
+        if (circuitState.failures >= CIRCUIT_THRESHOLD) {
+          circuitState.openUntil = Date.now() + CIRCUIT_COOLDOWN_MS;
+        }
+        if (attempt < retries) {
+          await new Promise((r) => setTimeout(r, Math.pow(2, attempt) * 100));
+          continue;
+        }
+      }
+    }
+    throw lastErr || new Error('Fetch failed');
+  }
 
   function render() {
     const root = document.getElementById('card-custom-modules');
@@ -61,7 +104,7 @@
 
   async function load() {
     try {
-      const resp = await fetch('/api/custom-modules');
+      const resp = await robustFetch('/api/custom-modules');
       const data = await resp.json();
       if (resp.ok && data.ok) { state = data; render(); }
     } catch {}
@@ -99,7 +142,7 @@
       enabled: false
     };
     try {
-      const resp = await fetch('/api/custom-modules', {
+      const resp = await robustFetch('/api/custom-modules', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -125,7 +168,7 @@
   async function toggleModule(id, enabled) {
     setPanelState('Đang cập nhật trạng thái...', true, false);
     try {
-      const resp = await fetch(`/api/custom-modules/${encodeURIComponent(id)}/toggle`, {
+      const resp = await robustFetch(`/api/custom-modules/${encodeURIComponent(id)}/toggle`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ enabled: Boolean(enabled) })
@@ -147,7 +190,7 @@
     if (!window.confirm(`Bạn có chắc muốn xóa custom module [${id}] không?`)) return;
     setPanelState('Đang xóa module...', true, false);
     try {
-      const resp = await fetch(`/api/custom-modules/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const resp = await robustFetch(`/api/custom-modules/${encodeURIComponent(id)}`, { method: 'DELETE' });
       const data = await resp.json();
       if (!resp.ok || !data.ok) {
         setPanelState(`❌ ${data.error || 'Không xóa được module'}`, false, true);

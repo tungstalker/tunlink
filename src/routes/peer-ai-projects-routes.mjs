@@ -61,7 +61,7 @@ export async function handlePeerAiProjectsRoutes(req, res, ctx = {}) {
   } = ctx;
 
   if (req.method === 'POST' && pathname === '/api/peer-ai/projects/save') {
-    const body = await readJsonBody(req);
+    const body = await readJsonBody(req).catch(() => ({}));
     const name = String(body.name || '').trim();
     const projPath = String(body.path || '').trim();
     if (!name || !projPath) {
@@ -172,7 +172,7 @@ export async function handlePeerAiProjectsRoutes(req, res, ctx = {}) {
   if (req.method === 'POST' && pathname === '/api/peer-ai/projects/transfer-unpack') {
     const body = await readJsonBody(req).catch(() => ({}));
     const targetPath = String(body.targetPath || '').trim();
-    if (!targetPath || !body.base64) { sendJson(res, 400, { ok: false, error: 'Thiếu targetPath hoặc dữ liệu nén.' }); return true; }
+    if (!targetPath || !body.base64 || typeof body.base64 !== 'string') { sendJson(res, 400, { ok: false, error: 'Thiếu targetPath hoặc dữ liệu nén hợp lệ.' }); return true; }
     const fmt = body.format === 'tar.zst' ? 'tar.zst' : 'tar.gz';
     const tmpZip = path.join(projectArchiveManager.resolveHostArchiveDir(), `.xfer-${Date.now()}-${crypto.randomBytes(2).toString('hex')}.${fmt}`);
     try {
