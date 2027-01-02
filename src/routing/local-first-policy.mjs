@@ -124,8 +124,7 @@ export function resolveLocalFirstWorker(taskType, allNodes, callIndex = 0, optio
   if (safeOptions.forceCloud || !isLocalFirstTask(safeTaskType)) {
     return { node: null, strategy: 'fallback', nodeId: null, engine: 'external-api' };
   }
-  const nodesArr = Array.isArray(allNodes) ? allNodes : [];
-  const available = getAvailableMacMiniM6(nodesArr);
+  const available = getAvailableMacMiniM6(safeNodes);
   if (available.length === 0) {
     return { node: null, strategy: 'fallback', nodeId: null, engine: 'external-api' };
   }

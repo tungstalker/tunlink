@@ -114,6 +114,8 @@ export function buildEvolutionEscalationPayload({
 } = {}) {
   const cleanKey = String(taskKey || 'evolution-task').trim() || 'evolution-task';
   const files = (Array.isArray(changedFiles) ? changedFiles : []).map((f) => String(f || '').trim()).filter(Boolean).slice(0, 20);
+  const safeStrikes = Math.max(0, Number(strikes) || 0);
+  const safeMaxStrikes = Math.max(1, Number(maxStrikes) || 2);
   const blockerSummary = summarizeGateFailures(gateResult);
   const cleanTitle = String(title || `Evolution Gate Escalation (${cleanKey})`).trim().slice(0, 180);
   const strippedGoal = stripEscalationTitlePrefixes(taskGoal || cleanTitle);
@@ -137,7 +139,7 @@ export function buildEvolutionEscalationPayload({
 
   const detailLines = [
     `TaskKey: ${cleanKey}`,
-    `Strikes: ${strikes}/${maxStrikes}`,
+    `Strikes: ${safeStrikes}/${safeMaxStrikes}`,
     files.length > 0 ? `Changed files: ${files.join(', ')}` : 'Changed files: (none)',
     `Gate decision: ${gateResult?.decision || 'FAILED'} (tier=${gateResult?.tier ?? 'n/a'})`,
     `Blocker: ${blockerSummary}`
@@ -177,11 +179,11 @@ export function buildEvolutionEscalationPayload({
 }
 
 export function findMatchingPendingEscalation(helpRequests, payload = {}) {
-  if (!helpRequests) return null;
+  if (!helpRequests || typeof helpRequests !== 'object') return null;
   const rawList = Array.isArray(helpRequests.items)
     ? helpRequests.items
     : (typeof helpRequests.list === 'function' ? helpRequests.list({ status: 'pending' }) : []);
-  const pending = rawList.filter((it) => it && it.status !== 'done');
+  const pending = (Array.isArray(rawList) ? rawList : []).filter((it) => it && it.status !== 'done');
   if (pending.length === 0) return null;
 
   const candKey = String(payload?.dedupeKey || '').trim();
@@ -208,7 +210,7 @@ export function findMatchingPendingEscalation(helpRequests, payload = {}) {
 }
 
 export function upsertEvolutionEscalation(helpRequests, payload = {}, { issueId = '' } = {}) {
-  if (!helpRequests) {
+  if (!helpRequests || typeof helpRequests !== 'object') {
     return { ok: false, created: false, merged: false, item: null };
   }
   const existing = findMatchingPendingEscalation(helpRequests, payload);
@@ -247,6 +249,9 @@ export function upsertEvolutionEscalation(helpRequests, payload = {}, { issueId 
   const target = Array.isArray(helpRequests.items)
     ? (helpRequests.items.find((x) => x && x.id === existing.id) || existing)
     : existing;
+  if (!target || typeof target !== 'object') {
+    return { ok: false, created: false, merged: false, item: null };
+  }
 
   target.detail = mergedDetail;
   if (payload?.blockerError) {

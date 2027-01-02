@@ -237,3 +237,66 @@ test('getM6Status handles non-array input', () => {
   assert.strictEqual(status.availableM6, 0);
   assert.deepStrictEqual(status.names, []);
 });
+
+test('isLocalFirstTask correctly identifies tasks', () => {
+  assert.equal(isLocalFirstTask('llm'), true);
+  assert.equal(isLocalFirstTask('MAP-1'), true);
+  assert.equal(isLocalFirstTask('unknown-task'), false);
+  assert.equal(isLocalFirstTask(null), false);
+});
+
+test('roundRobinM6Index handles indices and bounds', () => {
+  assert.equal(roundRobinM6Index(0, 2), 0);
+  assert.equal(roundRobinM6Index(1, 2), 1);
+  assert.equal(roundRobinM6Index(2, 2), 0);
+  assert.equal(roundRobinM6Index(5, 0), -1);
+});
+
+test('isMacMiniM6Available validates node state correctly', () => {
+  const validNode = {
+    name: 'Quangs-Mac-Mini.local',
+    splashActive: true,
+    slots: 1,
+    maxSlots: 4,
+  };
+  assert.equal(isMacMiniM6Available(validNode), true);
+
+  const offlineNode = {
+    name: 'Quangs-Mac-Mini.local',
+    splashActive: false,
+  };
+  assert.equal(isMacMiniM6Available(offlineNode), false);
+
+  const invalidNode = null;
+  assert.equal(isMacMiniM6Available(invalidNode), false);
+});
+
+test('resolveLocalFirstWorker routes correctly or falls back', () => {
+  const nodes = [
+    {
+      name: 'Tungs-Mac-Mini.local',
+      splashActive: true,
+      slots: 0,
+      maxSlots: 4,
+    },
+  ];
+
+  const res = resolveLocalFirstWorker('llm', nodes, 0);
+  assert.equal(res.strategy, 'local-first');
+  assert.equal(res.nodeId, 'Tungs-Mac-Mini.local');
+
+  const fallbackRes = resolveLocalFirstWorker('unknown-task', nodes, 0);
+  assert.equal(fallbackRes.strategy, 'fallback');
+  assert.equal(fallbackRes.node, null);
+});
+
+test('getM6Status reports counts and names accurately', () => {
+  const nodes = [
+    { name: 'Quangs-Mac-Mini.local', splashActive: true, slots: 0, maxSlots: 4 },
+    { name: 'OtherNode.local', online: true },
+  ];
+  const status = getM6Status(nodes);
+  assert.equal(status.totalM6, 1);
+  assert.equal(status.availableM6, 1);
+  assert.deepEqual(status.names, ['Quangs-Mac-Mini.local']);
+});
