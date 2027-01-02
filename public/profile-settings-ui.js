@@ -292,10 +292,15 @@
     window.addEventListener('tunlink:profile-session-changed', onProfileChange);
   }
 
-  window.TunLinkProfileSettingsUI = {
+  const api = {
     refresh: fetchState,
-    getState: () => lastState
+    getState: () => lastState,
+    bind: bind
   };
+  window.TunLinkProfileSettingsUI = api;
+  if (typeof globalThis !== 'undefined') {
+    globalThis.TunLinkProfileSettingsUI = api;
+  }
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => { bind(); fetchState(); });

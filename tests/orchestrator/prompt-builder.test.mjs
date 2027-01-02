@@ -250,3 +250,14 @@ test('prompt-builder additional defensive guard tests for edge cases', () => {
   const feedbackEmpty = extractFeedbackTagsFromReply('');
   assert.deepStrictEqual(feedbackEmpty, []);
 });
+
+test('buildDirectSystemPrompt handles extreme input bounds and oversized instructions safely', () => {
+  const hugeInstruction = 'a'.repeat(600000);
+  assert.throws(() => {
+    buildDirectSystemPrompt({ instruction: hugeInstruction });
+  }, /Instruction exceeds maximum allowed length/);
+
+  const normalPrompt = buildDirectSystemPrompt({ instruction: 'hello tunlink swarm' });
+  assert.equal(typeof normalPrompt, 'string');
+  assert.ok(normalPrompt.length > 0);
+});

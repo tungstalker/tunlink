@@ -59,6 +59,9 @@ export function resolveBrainNodes(nodes = [], preferredNodeIds = []) {
 export function selectDiscoveryBatch(projectPath, cursor = 0, batchSize = 6) {
   const rootAbs = path.resolve(String(projectPath || ''));
   if (!rootAbs || !fs.existsSync(rootAbs)) return { files: [], nextCursor: 0, totalFiles: 0 };
+  let stats;
+  try { stats = fs.statSync(rootAbs); } catch { return { files: [], nextCursor: 0, totalFiles: 0 }; }
+  if (!stats.isDirectory()) return { files: [], nextCursor: 0, totalFiles: 0 };
   const all = [];
   const walk = (abs) => {
     if (all.length >= 400) return;

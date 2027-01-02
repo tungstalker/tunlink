@@ -6,24 +6,29 @@ import { classifyRoutingCategory, classifyTaskWeight } from '../capability-routi
 import { queryGuideLibraryForAi } from '../guide-library.mjs';
 import { DIRECT_MODE_ANTI_FABRICATION_RULE } from '../routing/index.mjs';
 
-export function buildDirectSystemPrompt({
-  nodeName = '',
-  instruction = '',
-  projectId = '',
-  activeNumCtx = 8192,
-  identityHotHeader = '',
-  projectContextHint = '',
-  cloudHint = '',
-  vmHint = '',
-  toolsHint = '',
-  guideHint = '',
-  authOtpHint = '',
-  incidentHint = '',
-  skillsRulesHint = '',
-  memoryHint = '',
-  liveTelemetryHint = '',
-  activeProfileContextHint = ''
-} = {}) {
+export function buildDirectSystemPrompt(options = {}) {
+  const {
+    nodeName = '',
+    instruction = '',
+    projectId = '',
+    activeNumCtx = 8192,
+    identityHotHeader = '',
+    projectContextHint = '',
+    cloudHint = '',
+    vmHint = '',
+    toolsHint = '',
+    guideHint = '',
+    authOtpHint = '',
+    incidentHint = '',
+    skillsRulesHint = '',
+    memoryHint = '',
+    liveTelemetryHint = '',
+    activeProfileContextHint = ''
+  } = options || {};
+  const safeInstruction = String(instruction || '');
+  if (safeInstruction.length > 500000) {
+    throw new Error('Instruction exceeds maximum allowed length of 500,000 characters');
+  }
   const dateTimeCtx = formatCurrentDateTimeContext();
   const baseLine = `Bạn là trợ lý AI của hệ thống TunLink đang chạy trên máy ${nodeName}. ${dateTimeCtx.promptLine} Trả lời ngắn gọn, rõ ràng bằng tiếng Việt. TUYỆT ĐỐI không làm qua loa, không bỏ sót ý, không viết placeholder kiểu '// ... phần còn lại', và không báo hoàn thành nếu chưa đưa đủ kết quả thực tế.`;
   const category = classifyRoutingCategory(instruction);
