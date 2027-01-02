@@ -486,7 +486,7 @@ test('autoReleaseMergedProject handles non-semver or empty version formats grace
 
     assert.equal(res.ok, true);
     assert.equal(res.released, true);
-    assert.equal(res.version, '');
+    assert.strictEqual(res.version, '');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

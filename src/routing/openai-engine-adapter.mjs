@@ -343,16 +343,33 @@ export async function callOpenAiEngineChat({
  * Only retries on retryable errors (5xx, 429, 408, network errors).
  * Non-retryable 4xx errors (except 408/429) are returned immediately.
  */
+const CIRCUIT_BREAKER = { failures: 0, lastFailure: 0, openUntil: 0 };
+
 export async function callOpenAiEngineChatWithRetry({
   maxRetries = 2,
   retryDelayMs = 1000,
   ...chatOpts
 } = {}) {
+  const now = Date.now();
+  if (CIRCUIT_BREAKER.openUntil > now) {
+    return { ok: false, code: 'CIRCUIT_OPEN', retryable: false, message: 'Circuit breaker active' };
+  }
+
   let lastResult = null;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     lastResult = await callOpenAiEngineChat(chatOpts);
-    if (lastResult.ok) return lastResult;
+    if (lastResult.ok) {
+      CIRCUIT_BREAKER.failures = 0;
+      return lastResult;
+    }
     if (!lastResult.retryable) return lastResult;
+
+    CIRCUIT_BREAKER.failures++;
+    CIRCUIT_BREAKER.lastFailure = now;
+    if (CIRCUIT_BREAKER.failures >= 5) {
+      CIRCUIT_BREAKER.openUntil = now + 30000;
+    }
+
     if (attempt < maxRetries) {
       await new Promise((r) => setTimeout(r, retryDelayMs * Math.pow(2, attempt)));
     }

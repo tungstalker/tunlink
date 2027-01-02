@@ -135,3 +135,9 @@ test('inferContextWindowForLead handles missing parameters and external APIs rob
   const lowInfo = isLowInfoTitle('hello');
   assert.equal(lowInfo, true);
 });
+
+test('buildCleanHeuristicTitle and sanitizeGeneratedTitle custom maxLen boundaries', () => {
+  const shortTitle = buildCleanHeuristicTitle('This is a relatively long test phrase that needs clamping', { maxLen: 15 });
+  assert.ok(shortTitle.length <= 15);
+  assert.strictEqual(sanitizeGeneratedTitle('Title: Automated microservice orchestration with distributed workers', { maxLen: 20 }).length <= 20, true);
+});

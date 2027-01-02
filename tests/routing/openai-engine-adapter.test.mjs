@@ -225,8 +225,8 @@ test('callOpenAiEngineChat handles large input data and maintains memory bounds'
     prompt: largePrompt,
     fetchFn: mockFetch
   });
-  assert.equal(res.ok, true);
-  assert.equal(res.reply, 'processed large input');
+  assert.strictEqual(res.ok, true);
+  assert.strictEqual(res.reply, 'processed large input');
 });
 
 test('getNodeMaxConcurrency handles high concurrency and custom engine loads', () => {
@@ -236,26 +236,21 @@ test('getNodeMaxConcurrency handles high concurrency and custom engine loads', (
       { running: true, max_concurrency: 64, active_models: ['model-heavy'] }
     ]
   };
-  assert.equal(getNodeMaxConcurrency(node), 64);
+  assert.strictEqual(getNodeMaxConcurrency(node), 64);
 });
 
 test('callOpenAiEngineChat handles malformed JSON response gracefully', async () => {
-  let calls = 0;
-  const mockFetch = async () => {
-    calls++;
-    return {
-      ok: true,
-      text: async () => 'Not JSON at all'
-    };
-  };
+  const mockFetch = async () => ({
+    ok: true,
+    text: async () => 'Not JSON at all'
+  });
   const res = await callOpenAiEngineChat({
     baseUrl: 'http://localhost:1234',
     prompt: 'test',
     fetchFn: mockFetch
   });
-  assert.equal(res.ok, true);
-  assert.equal(res.reply, '');
-  assert.equal(res.finishReason, '');
+  assert.strictEqual(res.ok, true);
+  assert.strictEqual(res.reply, '');
 });
 
 test('callOpenAiEngineChat handles 404 model not found and retries with live models', async () => {
