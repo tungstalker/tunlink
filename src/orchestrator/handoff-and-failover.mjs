@@ -171,6 +171,7 @@ export function isLocalCapableRosterNode(r) {
 }
 
 export function isCliOrShellFailoverEligible(engine, workerRes) {
+  if (!workerRes || typeof workerRes !== 'object') return false;
   const eng = String(engine || '').trim().toLowerCase();
   const out = String(workerRes?.output || '') + ' ' + String(workerRes?.error || '');
   const isHealthMonitorFail = /HEALTH_MONITOR_FAIL/i.test(out);

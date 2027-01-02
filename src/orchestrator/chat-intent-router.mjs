@@ -138,6 +138,14 @@ export function classifyChatIntent(text, options = {}) {
     };
   }
   const clean = rawText.replace(/\s+/g, ' ').trim();
+  if (!clean) {
+    return {
+      kind: 'direct_chat',
+      reason: 'empty-input',
+      shouldSkipPlanner: true,
+      preferOrchestratorBrain: true
+    };
+  }
   const normMode = String(mode || 'auto').trim().toLowerCase();
   const safeRoster = Array.isArray(roster) ? roster : [];
   const hasActionVerb = IMPERATIVE_ACTION_RE.test(clean);

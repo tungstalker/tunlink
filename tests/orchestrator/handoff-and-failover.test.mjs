@@ -139,3 +139,14 @@ test('prepareSubtaskExecutionInput handles null or invalid inputs gracefully', (
   assert.strictEqual(res2.isShell, false);
   assert.strictEqual(res2.ok, true);
 });
+
+test('prepareSubtaskExecutionInput handles edge case with invalid sub and ctx', () => {
+  const res = prepareSubtaskExecutionInput(null, null);
+  assert.strictEqual(res.isShell, false);
+  assert.strictEqual(res.ok, true);
+});
+
+test('isCliOrShellFailoverEligible handles undefined and boundary arguments', () => {
+  assert.strictEqual(isCliOrShellFailoverEligible(null, null), false);
+  assert.strictEqual(isCliOrShellFailoverEligible('local-ai', { quotaExhausted: true }), false);
+});

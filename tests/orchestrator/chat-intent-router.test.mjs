@@ -124,3 +124,21 @@ test('formatLiveSwarmStatusReply handles empty and malformed snapshot objects sa
   assert.equal(typeof res2, 'string');
   assert.ok(res2.includes('n1'));
 });
+
+test('classifyChatIntent handles malformed options object gracefully', () => {
+  const res = classifyChatIntent('hello', null);
+  assert.equal(res.kind, 'direct_chat');
+  assert.equal(res.shouldSkipPlanner, true);
+});
+
+test('resolvePreferredBrainLead handles null/undefined config inputs', () => {
+  const res = resolvePreferredBrainLead(null);
+  assert.equal(res.leadAi, null);
+  assert.equal(res.isBrain, false);
+});
+
+test('formatLiveSwarmStatusReply handles non-object snapshot input', () => {
+  const res = formatLiveSwarmStatusReply(123);
+  assert.ok(typeof res === 'string');
+  assert.ok(res.includes('Trạng thái Swarm trực tiếp'));
+});
