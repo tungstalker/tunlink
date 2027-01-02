@@ -383,6 +383,7 @@
   document.addEventListener('DOMContentLoaded', function () {
     try {
       var btn = document.getElementById('tunlink-profile-switch-btn') || document.querySelector('.tunlink-profile-switch');
+      if (!btn) return;
       if (btn && !btn._tunlinkListenerBound) {
         btn._tunlinkListenerBound = true;
         btn.addEventListener('click', function () {

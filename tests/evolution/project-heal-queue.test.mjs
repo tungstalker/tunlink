@@ -242,3 +242,52 @@ test('ProjectHealQueue handles empty and invalid inputs gracefully', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('ProjectHealQueue handles malformed queue entries and incomplete fields gracefully', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'heal-queue-malformed-'));
+  try {
+    const projDir = fs.mkdtempSync(path.join(tmpDir, 'proj-malformed-'));
+    const hq = new ProjectHealQueue({ dataDir: tmpDir });
+    
+    // Enqueue a mix of valid and malformed / empty issue objects
+    const issues = [
+      null,
+      undefined,
+      {},
+      { file: '', message: 'missing file' },
+      { file: 'src/valid.mjs', priority: 'P0', message: 'valid issue', fingerprint: 'fp-valid' }
+    ];
+    
+    const res = hq.enqueueIssues(projDir, issues);
+    assert.equal(res.ok, true);
+    assert.equal(res.added, 1);
+    assert.equal(res.counts.pending, 1);
+    
+    const status = hq.getQueueStatus({ projectPath: projDir });
+    assert.equal(status.items.length, 1);
+    assert.equal(status.items[0].issue.file, 'src/valid.mjs');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('ProjectHealQueue handles circuit breaker and max pending proposals threshold', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'heal-queue-breaker-full-'));
+  try {
+    const projDir = fs.mkdtempSync(path.join(tmpDir, 'proj-breaker-'));
+    const mockSelfHealer = {
+      listProposals: () => ({ proposals: [{ id: 'p-1', projectPath: projDir, issueFingerprint: 'fp-1' }] }),
+      runSelfHealForProject: async () => ({ ok: true, proposal: { id: 'p-2', branch: 'feat/fix' } })
+    };
+    
+    const hq = new ProjectHealQueue({ dataDir: tmpDir, selfHealer: mockSelfHealer });
+    hq.enqueueIssues(projDir, [{ file: 'src/a.mjs', priority: 'P0', message: 'test', fingerprint: 'fp-a' }]);
+    
+    // With maxPendingProposals set to 1, since listProposals returns 1 pending proposal, _checkBreaker should trigger limit
+    const res = await hq.startContinuous({ projectPath: projDir, rescanFirst: false, maxPendingProposals: 1 });
+    assert.equal(res.ok, true);
+    assert.equal(res.stopReason, 'MAX_PENDING_PROPOSALS_REACHED');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

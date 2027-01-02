@@ -94,9 +94,10 @@
   }
 
   function computePendingHelpCount(data) {
+    if (!data || typeof data !== 'object') return 0;
     const raw = Number(
       data?.counts?.pending ??
-      (Array.isArray(data?.items) ? data.items.filter((i) => i?.status !== 'done').length : 0)
+      (Array.isArray(data?.items) ? data.items.filter((i) => i && i?.status !== 'done').length : 0)
     );
     return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
   }
