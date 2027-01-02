@@ -228,7 +228,8 @@ export function evaluateForceDelegateGuard(instruction = '', options = {}) {
       return { allow: true, forceDelegate: false, reason: '', matchedRule: null, targetNode: null, suggestedSubtasks: [] };
     }
 
-    const targetNode = resolveTargetNodeFromPrompt(clean, safeRoster, fallbackNode) || { nodeId: 'local', nodeName: 'Local Host', platform: process.platform };
+    const safeFallback = (fallbackNode && typeof fallbackNode === 'object') ? fallbackNode : { nodeId: 'local', nodeName: 'Local Host', platform: process.platform };
+    const targetNode = resolveTargetNodeFromPrompt(clean, safeRoster, safeFallback) || safeFallback;
     const command = deriveDeterministicShellCommand(clean, targetNode);
     return {
       allow: true,

@@ -95,3 +95,11 @@ test('evaluateForceDelegateGuard handles invalid input types safely', () => {
   assert.equal(resNum.allow, true);
   assert.equal(resNum.forceDelegate, false);
 });
+
+test('evaluateForceDelegateGuard handles missing node identity fallback', () => {
+  const res = evaluateForceDelegateGuard('kiểm tra node', { roster: [], fallbackNode: null });
+  assert.equal(res.allow, true);
+  assert.equal(res.forceDelegate, true);
+  assert.ok(res.targetNode);
+  assert.equal(res.targetNode.nodeId, 'local');
+});

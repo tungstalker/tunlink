@@ -64,3 +64,11 @@ test('hfPullIntent helper and parseDirectOllamaPullIntent defensive validation',
   const res = parseDirectOllamaPullIntent('ollama pull qwen2.5');
   assert.ok(res === null || res.matched === true);
 });
+
+test('hf-pull-intent advanced defensive and boundary checks', () => {
+  assert.strictEqual(extractPreferredQuantFromText(() => {}), '');
+  assert.strictEqual(detectTruncatedReply(() => {}), false);
+  assert.strictEqual(stitchContinuationText(() => {}, 'extra'), '');
+  assert.strictEqual(parseDirectOllamaPullIntent({}), null);
+  assert.strictEqual(parseDirectOllamaPullIntent('https://huggingface.co/unsloth/Qwen2.5-7B-Instruct-GGUF'), null);
+});

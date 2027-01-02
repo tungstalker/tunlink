@@ -8,8 +8,9 @@ const MODEL_FAMILY_HINT_RE = /\b(?:qwen[\w.-]*|llama[\w.-]*|gemma[\w.-]*|deepsee
 
 export function extractPreferredQuantFromText(text = '') {
   if (text === null || text === undefined || typeof text === 'object') return '';
+  if (typeof text === 'function' || typeof text === 'symbol') return '';
   const s = String(text);
-  if (!s.trim()) return '';
+  if (!s.trim() || s.length > 5000) return '';
   const patterns = [
     /\b(UD)[-_\s]+(I?Q\d)[-_\s]+(K)[-_\s]+(XL|L|M|S)\b/i,
     /\b(UD)[-_\s]+(I?Q\d)[-_\s]+(NL|XXS|XS|0|1|[SML])\b/i,
@@ -35,7 +36,9 @@ export const MAX_AUTO_CONTINUATIONS = 3;
 
 export function detectTruncatedReply(text = '', meta = {}) {
   if (text === null || text === undefined || typeof text === 'object') return false;
+  if (typeof text === 'function' || typeof text === 'symbol') return false;
   const raw = String(text);
+  if (raw.length > 500000) return false;
   const trimmed = raw.trimEnd();
   if (!trimmed) return false;
   const doneReason = String(meta?.doneReason || meta?.done_reason || meta?.finishReason || meta?.finish_reason || meta?.stopReason || meta?.stop_reason || '').toLowerCase();
@@ -56,6 +59,7 @@ export function detectTruncatedReply(text = '', meta = {}) {
 }
 
 export function stitchContinuationText(base = '', extra = '') {
+  if (typeof base === 'function' || typeof base === 'symbol' || typeof extra === 'function' || typeof extra === 'symbol') return '';
   const left = base === null || base === undefined || typeof base === 'object' ? '' : String(base);
   const right = extra === null || extra === undefined || typeof extra === 'object' ? '' : String(extra);
   if (!right.trim()) return left;
