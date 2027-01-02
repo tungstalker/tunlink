@@ -274,3 +274,12 @@ test('summarizeRoster aggregates worker count, total capacity, and unique skills
   assert.equal(summary.totalCapacity, 10);
   assert.deepEqual(summary.uniqueSkills, ['js', 'node', 'react']);
 });
+
+test('selectWorker handles negative or non-finite load values', () => {
+  const roster = [
+    { id: 'w1', skills: ['node'], capacity: 5 },
+    { id: 'w2', skills: ['node'], capacity: 5 }
+  ];
+  const selected = selectWorker(roster, 'node', { w1: -10, w2: NaN });
+  assert.equal(selected, 'w1');
+});

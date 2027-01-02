@@ -118,6 +118,33 @@ export async function probeAgyStatus({
   return { installed, running, active_recent, account, quota };
 }
 
+export async function robustFetchWithBackoff(url, options = {}, { maxRetries = 3, baseDelayMs = 100, timeoutMs = 5000, fetchFn = globalThis.fetch } = {}) {
+  const fn = fetchFn || globalThis.fetch;
+  if (typeof fn !== 'function') {
+    throw new Error('No fetch implementation available');
+  }
+  let lastError = null;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const resp = await fn(url, { ...options, signal: controller.signal });
+      clearTimeout(timer);
+      if (!resp.ok && attempt < maxRetries && resp.status >= 500) {
+        throw new Error(`HTTP Error Status: ${resp.status}`);
+      }
+      return resp;
+    } catch (err) {
+      clearTimeout(timer);
+      lastError = err;
+      if (attempt === maxRetries) break;
+      const delay = baseDelayMs * Math.pow(2, attempt) + Math.random() * 50;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+  throw lastError || new Error('Fetch failed after max retries');
+}
+
 export class AgyActivityTracker {
   constructor({ ttlMs = AGY_ACTIVITY_TTL_MS, doneGraceMs = 2500 } = {}) {
     this.ttlMs = Math.max(1000, Number(ttlMs) || AGY_ACTIVITY_TTL_MS);

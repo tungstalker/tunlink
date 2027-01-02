@@ -152,6 +152,7 @@ export class SwarmLeaseFailover {
       return null;
     }
     const next = candidates[0];
+    this.#leaderId = next.id;
     const lease = this.acquire(next.id);
     if (this.#onFailover) this.#onFailover({ from: previousLeader, to: next.id, reason: 'explicit_failover' });
     return lease;
