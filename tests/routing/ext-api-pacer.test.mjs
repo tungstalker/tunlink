@@ -203,3 +203,38 @@ test('ExternalApiAntiBanPacer - all accounts rate limited returns best wait', ()
   assert.equal(picked.reason, 'ALL_PACED_OR_COOLDOWN');
   assert.equal(picked.waitMs, 60000);
 });
+
+test('ExternalApiAntiBanPacer - fetchWithRetry success and transient backoff', async () => {
+  let now = 8000000;
+  const pacer = new ExternalApiAntiBanPacer({ nowFn: () => now });
+  const keyId = 'retry-key-1';
+
+  let callCount = 0;
+  const mockFetch = async () => {
+    callCount++;
+    if (callCount < 2) {
+      return { status: 503, ok: false };
+    }
+    return { status: 200, ok: true, json: async () => ({ success: true }) };
+  };
+
+  const res = await pacer.fetchWithRetry(keyId, 'https://example.com/api', {}, { maxRetries: 3, fetchFn: mockFetch });
+  assert.equal(res.status, 200);
+  assert.equal(callCount, 2);
+});
+
+test('ExternalApiAntiBanPacer - fetchWithRetry rate limit open circuit', async () => {
+  let now = 9000000;
+  const pacer = new ExternalApiAntiBanPacer({ nowFn: () => now });
+  const keyId = 'retry-key-2';
+
+  pacer.recordRateLimit(keyId, { retryAfterMs: 10000, now });
+
+  await assert.rejects(async () => {
+    await pacer.fetchWithRetry(keyId, 'https://example.com/api', {}, { fetchFn: async () => ({ status: 200 }) });
+  }, (err) => {
+    assert.equal(err.code, 'COOLDOWN');
+    assert.ok(err.waitMs > 0);
+    return true;
+  });
+});

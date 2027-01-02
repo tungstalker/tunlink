@@ -264,6 +264,49 @@ export class ExternalApiAntiBanPacer {
       accounts
     };
   }
+
+  async fetchWithRetry(keyId, url, options = {}, { maxRetries = 2, fetchFn = globalThis.fetch } = {}) {
+    const t = this._resolveNow();
+    const gate = this.canDispatch(keyId, 'default', { now: t });
+    if (!gate.ok) {
+      const err = new Error(`Circuit open or pacer blocked: ${gate.reason}`);
+      err.code = gate.reason;
+      err.waitMs = gate.waitMs;
+      throw err;
+    }
+
+    const f = typeof fetchFn === 'function' ? fetchFn : globalThis.fetch;
+    let attempts = 0;
+    let lastErr = null;
+
+    while (attempts <= maxRetries) {
+      attempts++;
+      try {
+        this.recordDispatch(keyId, 'default', { now: this._resolveNow() });
+        const res = await f(url, options);
+        if (res && res.status >= 500) {
+          this.recordError(keyId, { status: res.status, now: this._resolveNow() });
+          if (attempts > maxRetries) return res;
+          await new Promise((r) => setTimeout(r, 100 * Math.pow(2, attempts)));
+          continue;
+        }
+        if (res && res.status === 429) {
+          this.recordRateLimit(keyId, { now: this._resolveNow() });
+          if (attempts > maxRetries) return res;
+          await new Promise((r) => setTimeout(r, 200 * Math.pow(2, attempts)));
+          continue;
+        }
+        this.recordSuccess(keyId);
+        return res;
+      } catch (err) {
+        lastErr = err;
+        this.recordError(keyId, { status: 500, now: this._resolveNow() });
+        if (attempts > maxRetries) throw lastErr;
+        await new Promise((r) => setTimeout(r, 100 * Math.pow(2, attempts)));
+      }
+    }
+    throw lastErr || new Error('Max fetch retries exhausted');
+  }
 }
 
 /**

@@ -186,3 +186,45 @@ test('resolveTargetProjectForPrompt handles additional edge cases robustly', () 
   assert.strictEqual(resNull.status, 'quick_media');
   assert.strictEqual(resNull.reason, 'no_profile_projects');
 });
+
+test('resolveTargetProjectForPrompt handles empty options and empty identifiers', () => {
+  const empty = resolveTargetProjectForPrompt({});
+  assert.equal(empty.status, 'quick_media');
+  assert.equal(empty.reason, 'no_profile_projects');
+  assert.equal(empty.project, null);
+
+  const emptyExplicit = resolveTargetProjectForPrompt({
+    prompt: 'tạo ảnh cho dự án alpha',
+    projects: [],
+    workspaceRoot: '/tmp/ws',
+    explicitProjectSlug: ''
+  });
+  assert.equal(emptyExplicit.status, 'quick_media');
+  assert.equal(emptyExplicit.reason, 'no_profile_projects');
+
+  const blankExplicit = resolveTargetProjectForPrompt({
+    prompt: 'tạo ảnh cho dự án alpha',
+    projects: [],
+    workspaceRoot: '/tmp/ws',
+    explicitProjectSlug: '   '
+  });
+  assert.equal(blankExplicit.status, 'quick_media');
+  assert.equal(blankExplicit.reason, 'no_profile_projects');
+});
+
+test('resolveTargetProjectForPrompt ignores malformed and empty project candidates', () => {
+  const result = resolveTargetProjectForPrompt({
+    prompt: 'tạo ảnh cho dự án alpha',
+    projects: [
+      null,
+      { slug: '', name: '' },
+      { slug: '   ', name: '' },
+      { slug: 'alpha', name: 'Alpha Project', keywords: ['alpha'] }
+    ],
+    workspaceRoot: '/tmp/ws'
+  });
+
+  assert.equal(result.status, 'matched');
+  assert.equal(result.project.slug, 'alpha');
+  assert.equal(result.targetDir.includes('alpha'), true);
+});

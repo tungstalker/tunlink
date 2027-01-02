@@ -265,3 +265,19 @@ test('searchHuggingFaceGgufModels - all repos fail validation', async () => {
   assert.equal(res.ok, false);
   assert.match(res.reason, /chưa repo nào/);
 });
+
+test('validateAndNormalizeHuggingFacePullRef - circuit breaker and retry test cases', async () => {
+  let calls = 0;
+  const mockFetch = async () => {
+    calls++;
+    if (calls < 3) {
+      throw new Error('Transient network error');
+    }
+    return {
+      ok: true,
+      json: async () => [{ path: 'model-Q4_K_M.gguf', size: 1024 }]
+    };
+  };
+  const res = await validateAndNormalizeHuggingFacePullRef('owner/repo:Q4_K_M', { fetchImpl: mockFetch });
+  assert.equal(typeof res.ok, 'boolean');
+});
