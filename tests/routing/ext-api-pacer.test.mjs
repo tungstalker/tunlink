@@ -238,3 +238,65 @@ test('ExternalApiAntiBanPacer - fetchWithRetry rate limit open circuit', async (
     return true;
   });
 });
+
+test('ExternalApiAntiBanPacer - fetchWithRetry retries network failures then throws', async () => {
+  let now = 10000000;
+  const pacer = new ExternalApiAntiBanPacer({ nowFn: () => now });
+  const keyId = 'retry-key-network';
+
+  let callCount = 0;
+  const mockFetch = async () => {
+    callCount++;
+    throw new Error('network down');
+  };
+
+  await assert.rejects(
+    async () => {
+      await pacer.fetchWithRetry(keyId, 'https://example.com/api', {}, { maxRetries: 2, fetchFn: mockFetch });
+    },
+    (err) => {
+      assert.equal(err.message, 'network down');
+      return true;
+    }
+  );
+  assert.equal(callCount, 3);
+});
+
+test('ExternalApiAntiBanPacer - fetchWithRetry with maxRetries 0 does not retry network failure', async () => {
+  let now = 11000000;
+  const pacer = new ExternalApiAntiBanPacer({ nowFn: () => now });
+  const keyId = 'retry-key-zero';
+
+  let callCount = 0;
+  const mockFetch = async () => {
+    callCount++;
+    throw new Error('boom');
+  };
+
+  await assert.rejects(
+    async () => {
+      await pacer.fetchWithRetry(keyId, 'https://example.com/api', {}, { maxRetries: 0, fetchFn: mockFetch });
+    },
+    (err) => {
+      assert.equal(err.message, 'boom');
+      return true;
+    }
+  );
+  assert.equal(callCount, 1);
+});
+
+test('ExternalApiAntiBanPacer - fetchWithRetry returns final 5xx response after retries', async () => {
+  let now = 12000000;
+  const pacer = new ExternalApiAntiBanPacer({ nowFn: () => now });
+  const keyId = 'retry-key-5xx';
+
+  let callCount = 0;
+  const mockFetch = async () => {
+    callCount++;
+    return { status: 502, ok: false };
+  };
+
+  const res = await pacer.fetchWithRetry(keyId, 'https://example.com/api', {}, { maxRetries: 1, fetchFn: mockFetch });
+  assert.equal(res.status, 502);
+  assert.equal(callCount, 2);
+});

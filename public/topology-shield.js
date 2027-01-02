@@ -44,7 +44,7 @@
   }
 
   function resolveShieldBadgeMeta(shieldData) {
-    var d = shieldData || {};
+    var d = (shieldData && typeof shieldData === 'object') ? shieldData : {};
     var status = String(d.status || '').toLowerCase();
     if (status === 'alert' || Number(d.blocked_count) > 0) {
       return {
@@ -233,8 +233,8 @@
   }
 
   function buildShieldTooltipHtml(shieldData, opts) {
-    var d = shieldData || {};
-    var o = opts || {};
+    var d = (shieldData && typeof shieldData === 'object') ? shieldData : {};
+    var o = (opts && typeof opts === 'object') ? opts : {};
     var meta = resolveShieldBadgeMeta(d);
     var active = Array.isArray(d.active_guards) ? d.active_guards : ['bind', 'path', 'secret', 'loop'];
     var html = '<div class="topo-shield-tip">';
