@@ -288,3 +288,31 @@ test('escalation-bridge additional deep edge cases for null and malformed payloa
   assert.ok(payload.taskGoal);
   assert.strictEqual(payload.source.nodeName, 'Local Evolution');
 });
+
+test('escalation-bridge validates payload structure and field constraints defensively', async () => {
+  const payload = buildEvolutionEscalationPayload({
+    taskKey: 'task-defensive',
+    title: 'Defensive test',
+    taskGoal: null,
+    changedFiles: ['src/valid.mjs']
+  });
+  assert.strictEqual(typeof payload.taskGoal, 'string');
+  assert.strictEqual(payload.detail.includes('Changed files: src/valid.mjs'), true);
+});
+
+test('escalation-bridge handles asynchronous handler failures and malformed inputs', async () => {
+  const failingHR = {
+    items: [],
+    list: () => [],
+    create: () => { throw new Error('Async store failure'); },
+    get: () => null
+  };
+  let errorCaught = false;
+  try {
+    upsertEvolutionEscalation(failingHR, { title: 'Failure test', dedupeKey: 'evo-fail' });
+  } catch (err) {
+    errorCaught = true;
+    assert.ok(err.message.includes('Async store failure'));
+  }
+  assert.strictEqual(errorCaught, true);
+});

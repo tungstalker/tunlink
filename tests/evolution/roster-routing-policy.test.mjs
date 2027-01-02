@@ -283,3 +283,25 @@ test('selectWorker handles negative or non-finite load values', () => {
   const selected = selectWorker(roster, 'node', { w1: -10, w2: NaN });
   assert.equal(selected, 'w1');
 });
+
+test('normalizeRoster handles invalid inputs', () => {
+  assert.deepEqual(normalizeRoster(null), []);
+  assert.deepEqual(normalizeRoster('string'), []);
+  assert.deepEqual(normalizeRoster([{ id: '1', skills: ['js'] }]), [{ id: '1', skills: ['js'], capacity: 0 }]);
+});
+
+test('selectWorker handles edge cases', () => {
+  assert.strictEqual(selectWorker(null, 'js'), null);
+  assert.strictEqual(selectWorker([], ''), null);
+  const roster = [{ id: 'w1', skills: ['js'], capacity: 10 }];
+  assert.strictEqual(selectWorker(roster, 'python'), null);
+  assert.strictEqual(selectWorker(roster, 'js'), 'w1');
+});
+
+test('summarizeRoster calculates metrics', () => {
+  const roster = [{ id: 'w1', skills: ['js'], capacity: 10 }, { id: 'w2', skills: ['js', 'rust'], capacity: 20 }];
+  const summary = summarizeRoster(roster);
+  assert.strictEqual(summary.workerCount, 2);
+  assert.strictEqual(summary.totalCapacity, 30);
+  assert.deepEqual(summary.uniqueSkills, ['js', 'rust']);
+});

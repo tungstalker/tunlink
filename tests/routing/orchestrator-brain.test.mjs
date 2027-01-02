@@ -406,3 +406,16 @@ test('orchestrator brain selection handles malformed peer metadata without crash
   assert.equal(res.node_id, null);
   assert.ok(res.warning.length > 0);
 });
+
+test('orchestrator brain selection handles defensive robustness for null and edge inputs', () => {
+  const res = selectOrchestratorBrain({
+    config: null,
+    nodes: null,
+    candidates: [],
+    taskType: 'general',
+    ledger: null,
+    aliasStore: null
+  });
+  assert.equal(res.node_id, null);
+  assert.equal(res.mode, 'auto');
+});

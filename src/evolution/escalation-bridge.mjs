@@ -113,6 +113,7 @@ export function buildEvolutionEscalationPayload({
   source = {},
   attemptedSteps = []
 } = {}) {
+  const safeTaskGoal = typeof taskGoal === 'string' ? taskGoal : (taskGoal ? String(taskGoal) : '');
   const cleanKey = String(taskKey || 'evolution-task').trim() || 'evolution-task';
   const files = (Array.isArray(changedFiles) ? changedFiles : []).map((f) => String(f || '').trim()).filter(Boolean).slice(0, 20);
   const safeStrikes = Math.max(0, Number(strikes) || 0);
