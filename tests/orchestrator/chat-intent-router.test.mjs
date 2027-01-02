@@ -107,3 +107,20 @@ test('resolvePreferredBrainLead gracefully handles null/malformed roster and bra
   assert.equal(typeof res.reason, 'string');
   assert.equal(res.isBrain, false);
 });
+
+test('classifyChatIntent handles oversized inputs safely', () => {
+  const huge = 'a'.repeat(60000);
+  const res = classifyChatIntent(huge);
+  assert.equal(res.kind, 'direct_chat');
+  assert.equal(res.reason, 'input-too-large');
+  assert.equal(res.shouldSkipPlanner, true);
+});
+
+test('formatLiveSwarmStatusReply handles empty and malformed snapshot objects safely', () => {
+  const res1 = formatLiveSwarmStatusReply(null);
+  assert.equal(typeof res1, 'string');
+
+  const res2 = formatLiveSwarmStatusReply({ roster: [null, { nodeId: 'n1', online: true, active_work: { count: 1, tasks: [null, { title: 'task-1' }] } }] });
+  assert.equal(typeof res2, 'string');
+  assert.ok(res2.includes('n1'));
+});

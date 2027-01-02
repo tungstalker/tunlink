@@ -77,3 +77,12 @@ test('evaluateChangedFilesPolicy handles empty input and actor variations robust
   assert.strictEqual(resNonArray.allowed, true);
   assert.strictEqual(resNonArray.tier, 3);
 });
+
+test('tier-policy robust handling of non-string inputs', () => {
+  const res1 = classifyFileTier({});
+  assert.equal(res1.tier, 3);
+  assert.equal(res1.category, 'empty');
+  const res2 = classifyFileTier([]);
+  assert.equal(res2.tier, 3);
+  assert.equal(res2.category, 'empty');
+});

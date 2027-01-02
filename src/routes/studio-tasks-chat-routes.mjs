@@ -69,9 +69,13 @@ export async function handleStudioTasksChatRoutes(req, res, ctx = {}) {
 
   if (req.method === 'POST' && pathname === '/api/studio/chat/append') {
     try {
-      const body = await readJsonBody(req);
+      const body = (await readJsonBody(req)) || {};
+      if (!body || typeof body !== 'object') {
+        sendJson(res, 400, { ok: false, error: 'Invalid JSON request body.' });
+        return true;
+      }
       const conv = studioChat.ensureConversation({
-        conversationId: body?.conversationId || '',
+        conversationId: String(body?.conversationId || '').trim(),
         projectId: String(body?.projectId || 'default').trim() || 'default',
         productId: String(body?.productId || 'video').trim().toLowerCase() || 'video'
       });
@@ -215,8 +219,12 @@ export async function handleStudioTasksChatRoutes(req, res, ctx = {}) {
   }
 
   if (req.method === 'POST' && pathname === '/api/studio/chat/conversations') {
-    const body = await readJsonBody(req);
-    sendJson(res, 200, { ok: true, conversation: studioChat.createConversation({ projectId: body?.projectId || 'default', productId: body?.productId || 'video', title: body?.title || '' }) });
+    const body = (await readJsonBody(req)) || {};
+    const projectId = String(body?.projectId || 'default').trim() || 'default';
+    const productId = String(body?.productId || 'video').trim().toLowerCase() || 'video';
+    const title = String(body?.title || '').trim();
+    const conv = studioChat.createConversation({ projectId, productId, title });
+    sendJson(res, 200, { ok: true, conversation: conv });
     return true;
   }
   if (req.method === 'DELETE' && pathname.startsWith('/api/studio/chat/conversations/')) {

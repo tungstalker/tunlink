@@ -34,6 +34,7 @@ const CODE_PATH_RE = /^(?:src|hub|ledger|scripts)\/.+\.(?:mjs|js|cjs)$/i;
 export function normalizeRepoPath(filePath = '') {
   if (filePath === null || filePath === undefined) return '';
   if (typeof filePath !== 'string' && typeof filePath !== 'number') return '';
+  if (typeof filePath === 'object') return '';
   const str = String(filePath).trim();
   if (!str) return '';
   return str

@@ -129,6 +129,14 @@ export function classifyChatIntent(text, options = {}) {
     };
   }
   const rawText = (typeof text === 'string' || typeof text === 'number') ? String(text) : '';
+  if (rawText.length > 50000) {
+    return {
+      kind: 'direct_chat',
+      reason: 'input-too-large',
+      shouldSkipPlanner: true,
+      preferOrchestratorBrain: true
+    };
+  }
   const clean = rawText.replace(/\s+/g, ' ').trim();
   const normMode = String(mode || 'auto').trim().toLowerCase();
   const safeRoster = Array.isArray(roster) ? roster : [];
