@@ -269,3 +269,22 @@ test('escalation-bridge explicit strike count verification for strict equality',
   assert.strictEqual(second.strikes, 2);
   assert.strictEqual(second.shouldEscalate, true);
 });
+
+test('escalation-bridge additional deep edge cases for null and malformed payloads', () => {
+  const tracker = new EvolutionStrikeTracker({ maxStrikes: 1 });
+  const resNullTask = tracker.recordFailure(null, { reason: null });
+  assert.strictEqual(resNullTask.taskKey, 'default');
+  assert.strictEqual(resNullTask.strikes, 1);
+
+  const payload = buildEvolutionEscalationPayload({
+    taskKey: '',
+    title: '',
+    taskGoal: '',
+    changedFiles: null,
+    gateResult: { decision: 'PASSED', checks: {} },
+    attemptedSteps: null
+  });
+  assert.ok(payload.title);
+  assert.ok(payload.taskGoal);
+  assert.strictEqual(payload.source.nodeName, 'Local Evolution');
+});

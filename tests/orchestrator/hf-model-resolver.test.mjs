@@ -281,3 +281,16 @@ test('validateAndNormalizeHuggingFacePullRef - circuit breaker and retry test ca
   const res = await validateAndNormalizeHuggingFacePullRef('owner/repo:Q4_K_M', { fetchImpl: mockFetch });
   assert.equal(typeof res.ok, 'boolean');
 });
+
+test('validateAndNormalizeHuggingFacePullRef handles invalid repo gracefully', async () => {
+  const res = await validateAndNormalizeHuggingFacePullRef('not-a-valid-repo', {
+    fetchImpl: async () => ({ ok: false, status: 404 })
+  });
+  assert.equal(res.ok, false);
+});
+
+test('searchHuggingFaceGgufModels returns error on empty query', async () => {
+  const res = await searchHuggingFaceGgufModels('', {});
+  assert.equal(res.ok, false);
+  assert.deepEqual(res.suggestions, []);
+});

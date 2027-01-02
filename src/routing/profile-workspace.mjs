@@ -43,7 +43,7 @@ export function diagnosePeerHealerHealth({ status = 'ok', latencyMs = 0, error =
     };
   }
 
-  if (status === 'HEALTH_MONITOR_FAIL' || lat > 5000 || (error && errMsg !== 'Network interruption')) {
+  if (status === 'HEALTH_MONITOR_FAIL' || lat > 5000 || (error && errMsg && errMsg !== 'Network interruption')) {
     return {
       healthy: false,
       code: 'HEALTH_MONITOR_FAIL',

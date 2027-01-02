@@ -7,7 +7,8 @@ const ESCALATION_PREFIX_RE = /^(?:(?:Self-Evolve\s+(?:Policy\s+)?Escalation|Over
 const TRAILING_ID_TAG_RE = /\s*\((?:iss-[a-z0-9-]+|cycle-[a-z0-9-]+|evo-[a-z0-9-]+|[a-z0-9_-]*\d{3,}[a-z0-9_-]*)\)\s*$/i;
 
 export function stripEscalationTitlePrefixes(rawTitle = '') {
-  let text = String(rawTitle || '').trim();
+  if (rawTitle === null || rawTitle === undefined) return '';
+  let text = String(rawTitle).trim();
   if (!text) return '';
   text = text.replace(ESCALATION_PREFIX_RE, '').trim();
   text = text.replace(TRAILING_ID_TAG_RE, '').trim();
