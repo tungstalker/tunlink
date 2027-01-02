@@ -78,13 +78,11 @@ export class EngineSlotAccountant {
     const bucket = this._getBucket({ nodeId, engineType, endpoint, limit });
     const enqueueAt = Date.now();
 
-    // Serialize acquire/release operations to prevent race conditions
-    return this._serializeOperation(bucket, async () => {
-      if (bucket.active < bucket.limit) {
-        bucket.active += 1;
-      } else {
-        await new Promise((resolve, reject) => {
-          const entry = {
+    if (bucket.active < bucket.limit) {
+      bucket.active += 1;
+    } else {
+      await new Promise((resolve, reject) => {
+        const entry = {
           resolve: () => { cleanup(); resolve(); },
           reject: (e) => { cleanup(); reject(e); }
         };
@@ -99,30 +97,15 @@ export class EngineSlotAccountant {
         if (signal) signal.addEventListener('abort', onAbort, { once: true });
         bucket.queue.push(entry);
       });
-      }
-    });
-  }
-
-  async _serializeOperation(bucket, operation) {
-    // Use a mutex to ensure serialized access to the bucket
-    const mutex = await this._getMutex(bucket.key);
-    return mutex.runExclusive(async () => {
-      try {
-        return await operation();
-      } finally {
-        // Ensure active count is always non-negative
-        bucket.active = Math.max(0, bucket.active);
-        this._drain(bucket.key);
-      }
-    });
-  }
-
-  _getMutex(key) {
-    if (!this._mutexMap) this._mutexMap = new Map();
-    if (!this._mutexMap.has(key)) {
-      this._mutexMap.set(key, new AsyncMutex());
     }
-    return this._mutexMap.get(key);
+
+    const waitedMs = Math.max(0, Date.now() - enqueueAt);
+    try {
+      return await fn({ waitedMs, slotKey: bucket.key });
+    } finally {
+      bucket.active = Math.max(0, bucket.active - 1);
+      this._drain(bucket.key);
+    }
   }
 
   _drain(key) {
@@ -134,47 +117,6 @@ export class EngineSlotAccountant {
     }
     if (bucket.active === 0 && bucket.queue.length === 0) {
       this._buckets.delete(key);
-    }
-  }
-}
-
-// Simple mutex implementation for serialized operations
-class AsyncMutex {
-  constructor() {
-    this._queue = [];
-    this._locked = false;
-  }
-
-  async runExclusive(fn) {
-    const release = await this._acquire();
-    try {
-      return await fn();
-    } finally {
-      release();
-    }
-  }
-
-  _acquire() {
-    return new Promise((resolve) => {
-      this._queue.push(resolve);
-      this._checkQueue();
-    });
-  }
-
-  _release() {
-    if (this._queue.length > 0) {
-      const next = this._queue.shift();
-      next();
-    } else {
-      this._locked = false;
-    }
-  }
-
-  _checkQueue() {
-    if (!this._locked && this._queue.length > 0) {
-      this._locked = true;
-      const release = () => this._release();
-      this._queue.shift()(release);
     }
   }
 }
