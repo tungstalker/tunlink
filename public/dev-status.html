@@ -80,7 +80,7 @@
 <body>
   <main class="wrap">
     <header class="topbar">
-      <a class="btn" href="/mobile-ai">← Mobile AI</a>
+      <a class="btn" id="btn-back" href="/mobile-ai">← Mobile AI</a>
       <h1>🧬 TunLink-Dev</h1>
       <button type="button" id="btn-refresh" class="btn">↻ Làm mới</button>
     </header>
@@ -185,11 +185,22 @@
         $('updated-at').textContent = `Cập nhật lúc ${fmtTime(d.updatedAt)} • tự làm mới mỗi 5s`;
       }
 
+      const isNative = (() => {
+        try {
+          return new URLSearchParams(window.location.search).get('native') === '1' || Boolean(window.TunLinkNative);
+        } catch {
+          return Boolean(window.TunLinkNative);
+        }
+      })();
+      if (isNative) {
+        $('btn-back').href = '/mobile-ai?native=1';
+      }
+
       async function load() {
         try {
           const res = await fetch('/api/tunlink-dev/summary', { credentials: 'include' });
           if (res.status === 401) {
-            window.location.href = '/';
+            window.location.href = isNative ? '/mobile-ai?native=1' : '/';
             return;
           }
           const data = await res.json();
