@@ -1,4 +1,4 @@
-import test from 'node:test';
+import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { SwarmContinuousOrchestrator, SWARM_24X7_STATE_FILENAME, resolveBrainNodes, parseDiscoveredIssuesJson } from '../../src/evolution/swarm-continuous-orchestrator.mjs';
 import fs from 'node:fs';

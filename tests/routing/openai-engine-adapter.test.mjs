@@ -155,3 +155,58 @@ test('getNodeDetectedEngines and getNodeMaxConcurrency handle node structure', (
   assert.deepEqual(getNodeDetectedEngines(node), node.detected_engines);
   assert.equal(getNodeMaxConcurrency({}), 1);
 });
+
+test('callOpenAiEngineChat returns TIMEOUT on abort', async () => {
+  const mockFetch = async (_url, opts) => {
+    return new Promise((_resolve, reject) => {
+      opts.signal.addEventListener('abort', () => {
+        const err = new Error('aborted');
+        err.name = 'AbortError';
+        reject(err);
+      });
+    });
+  };
+  const res = await callOpenAiEngineChat({
+    baseUrl: 'http://localhost:1234',
+    prompt: 'test',
+    timeoutMs: 10,
+    fetchFn: mockFetch
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.code, 'TIMEOUT');
+  assert.equal(res.retryable, false);
+});
+
+test('callOpenAiEngineChat returns non-retryable error for 400', async () => {
+  const mockFetch = async () => ({
+    ok: false,
+    status: 400,
+    text: async () => 'Bad Request'
+  });
+  const res = await callOpenAiEngineChat({
+    baseUrl: 'http://localhost:1234',
+    prompt: 'test',
+    fetchFn: mockFetch
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.code, 'UPSTREAM_400');
+  assert.equal(res.retryable, false);
+});
+
+test('callOpenAiEngineChatWithRetry exhausts retries on 500', async () => {
+  let attempts = 0;
+  const mockFetch = async () => {
+    attempts++;
+    return { ok: false, status: 500, text: async () => 'Server Error' };
+  };
+  const res = await callOpenAiEngineChatWithRetry({
+    baseUrl: 'http://localhost:1234',
+    prompt: 'test',
+    maxRetries: 2,
+    retryDelayMs: 1,
+    fetchFn: mockFetch
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.code, 'UPSTREAM_500');
+  assert.equal(attempts, 3);
+});

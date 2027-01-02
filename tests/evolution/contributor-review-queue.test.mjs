@@ -259,3 +259,95 @@ test('ContributorReviewQueue: additional edge cases for review metadata and miss
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('ContributorReviewQueue: deduplicates affectedFiles and enforces 40-file cap', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-queue-dedup-'));
+  try {
+    const queue = new ContributorReviewQueue({ dataDir: tmpDir });
+
+    // Duplicate file paths should be deduplicated via Set
+    const subRes = queue.submitProposal({
+      title: 'Dedup test',
+      contributor: 'Eve',
+      affectedFiles: [
+        'custom-modules/a.mjs',
+        'custom-modules/a.mjs',
+        'custom-modules/b.mjs',
+        'custom-modules/b.mjs',
+        'custom-modules/c.mjs'
+      ]
+    });
+    assert.equal(subRes.ok, true);
+    assert.equal(subRes.proposal.affectedFiles.length, 3);
+    assert.ok(subRes.proposal.affectedFiles.includes('custom-modules/a.mjs'));
+    assert.ok(subRes.proposal.affectedFiles.includes('custom-modules/b.mjs'));
+    assert.ok(subRes.proposal.affectedFiles.includes('custom-modules/c.mjs'));
+
+    // Non-array affectedFiles falls back to empty array, triggering validation error
+    assert.throws(() => {
+      queue.submitProposal({
+        title: 'Non-array files',
+        affectedFiles: 'not-an-array'
+      });
+    }, /affectedFiles phải có ít nhất 1 tệp/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('ContributorReviewQueue: truncates fields at max length boundaries', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-queue-trunc-'));
+  try {
+    const queue = new ContributorReviewQueue({ dataDir: tmpDir });
+
+    // Title > 140 chars should be truncated
+    const subRes = queue.submitProposal({
+      title: 'A'.repeat(200),
+      contributor: 'B'.repeat(100),
+      summary: 'S'.repeat(2000),
+      rationale: 'R'.repeat(3000),
+      securityImpact: 'X'.repeat(1500),
+      verification: 'V'.repeat(1500),
+      affectedFiles: ['custom-modules/trunc.mjs']
+    });
+    assert.equal(subRes.ok, true);
+    assert.equal(subRes.proposal.title.length, 140);
+    assert.equal(subRes.proposal.contributor.length, 80);
+    assert.equal(subRes.proposal.summary.length, 1500);
+    assert.equal(subRes.proposal.rationale.length, 2000);
+    assert.equal(subRes.proposal.securityImpact.length, 1000);
+    assert.equal(subRes.proposal.verification.length, 1000);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('ContributorReviewQueue: custom nowFn produces deterministic timestamps', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-queue-nowfn-'));
+  try {
+    const fixedTime = new Date('2025-06-15T12:00:00.000Z');
+    const queue = new ContributorReviewQueue({
+      dataDir: tmpDir,
+      nowFn: () => fixedTime
+    });
+
+    const subRes = queue.submitProposal({
+      title: 'Timestamp test',
+      contributor: 'Frank',
+      affectedFiles: ['custom-modules/time.mjs']
+    });
+    assert.equal(subRes.ok, true);
+    assert.equal(subRes.proposal.createdAt, fixedTime.toISOString());
+    assert.equal(subRes.proposal.reviewedAt, null);
+
+    const revRes = queue.reviewProposal(subRes.proposal.id, {
+      decision: 'approve',
+      ownerNote: 'OK'
+    });
+    assert.equal(revRes.ok, true);
+    assert.equal(revRes.proposal.reviewedAt, fixedTime.toISOString());
+    assert.equal(revRes.proposal.reviewedBy, 'TungStalker');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

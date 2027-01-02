@@ -170,3 +170,65 @@ test('summarizeRoster handles empty roster gracefully', () => {
   assert.equal(summary.totalCapacity, 0);
   assert.deepEqual(summary.uniqueSkills, []);
 });
+
+test('normalizeRoster filters invalid entries and formats fields', () => {
+  const raw = [
+    null,
+    { id: 'w1', skills: ['js', 123], capacity: 5 },
+    { id: '', skills: ['python'], capacity: 2 },
+    { skills: ['c++'], capacity: 3 },
+    { id: 'w2', skills: 'not-an-array', capacity: 'invalid' },
+  ];
+  const normalized = normalizeRoster(raw);
+  assert.equal(normalized.length, 2);
+  assert.deepEqual(normalized[0], { id: 'w1', skills: ['js', '123'], capacity: 5 });
+  assert.deepEqual(normalized[1], { id: 'w2', skills: [], capacity: 0 });
+});
+
+test('normalizeRoster handles non-array input gracefully', () => {
+  assert.deepEqual(normalizeRoster(null), []);
+  assert.deepEqual(normalizeRoster(undefined), []);
+  assert.deepEqual(normalizeRoster('not-array'), []);
+});
+
+test('selectWorker picks worker matching skill and positive capacity with lowest load', () => {
+  const roster = [
+    { id: 'w1', skills: ['coding'], capacity: 5 },
+    { id: 'w2', skills: ['coding'], capacity: 3 },
+    { id: 'w3', skills: ['testing'], capacity: 10 },
+  ];
+  const load = { w1: 4, w2: 1 };
+  // w2 has lower load (1 vs 4) and matching skill 'coding'
+  const selected = selectWorker(roster, 'coding', load);
+  assert.equal(selected, 'w2');
+});
+
+test('selectWorker falls back to lexicographical id sorting on equal load', () => {
+  const roster = [
+    { id: 'b_worker', skills: ['coding'], capacity: 5 },
+    { id: 'a_worker', skills: ['coding'], capacity: 3 },
+  ];
+  const selected = selectWorker(roster, 'coding', {});
+  assert.equal(selected, 'a_worker');
+});
+
+test('selectWorker returns null for invalid skills or zero capacity candidates', () => {
+  const roster = [
+    { id: 'w1', skills: ['coding'], capacity: 0 },
+    { id: 'w2', skills: ['testing'], capacity: 5 },
+  ];
+  assert.equal(selectWorker(roster, 'coding'), null);
+  assert.equal(selectWorker(roster, ''), null);
+  assert.equal(selectWorker(roster, null), null);
+});
+
+test('summarizeRoster aggregates count, capacity, and unique sorted skills', () => {
+  const roster = [
+    { id: 'w1', skills: ['js', 'git'], capacity: 4 },
+    { id: 'w2', skills: ['git', 'node'], capacity: 6 },
+  ];
+  const summary = summarizeRoster(roster);
+  assert.equal(summary.workerCount, 2);
+  assert.equal(summary.totalCapacity, 10);
+  assert.deepEqual(summary.uniqueSkills, ['git', 'js', 'node']);
+});
