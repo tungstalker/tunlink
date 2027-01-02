@@ -216,3 +216,17 @@ test('buildCloudFallbackPlan constructs correct fallback plan', () => {
   assert.ok(fallback.reasoning.includes('code-gen'));
   assert.ok(fallback.reasoning.includes('Out of memory'));
 });
+
+test('aiProvisioner - network failure handling and robust rejection logs', async () => {
+  const failingCaller = async () => {
+    throw new Error('Network error');
+  };
+  const result = await planCapabilityProvision('embedding', [], {
+    callPlannerFn: failingCaller,
+    maxRetries: 0
+  });
+  assert.equal(result.fallback, true);
+  assert.equal(result.plan.action, 'route_cloud_api');
+  assert.ok(result.rejection_history.length > 0);
+  assert.match(result.rejection_history[0].reason, /Network error/);
+});

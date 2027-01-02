@@ -82,7 +82,7 @@ export function buildOrchestratorStatusView(state = {}) {
   const metrics = normalizeMetrics(safeState.metrics);
   const activeBrainId = String(safeState.activeBrainId ?? '').trim() || 'default';
   const ready = Boolean(safeState.ready);
-  const hasPeerHealer = safeState.peerHealer && typeof safeState.peerHealer === 'object';
+  const hasPeerHealer = safeState.peerHealer !== null && typeof safeState.peerHealer === 'object';
   const hasHelpRequests = Array.isArray(safeState.helpRequests);
   const isUnavailable = !safeState.handoffState && !safeState.failoverReason && !safeState.activeBrainId && !safeState.ready && !metrics.hasData;
   const degraded = metrics.degraded || failover.active;

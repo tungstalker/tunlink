@@ -10,6 +10,7 @@
   var INGRESS_ORDER = { 'world-api': 0, 'alliance-api': 1, 'group-api': 2 };
 
   function chooseNearestEdgeSide(sourceRect, targetRect) {
+  if (!sourceRect || !targetRect) return 'left';
     if (sourceRect.x + sourceRect.w <= targetRect.x + 12) return 'left';
     if (sourceRect.y >= targetRect.y + targetRect.h - 8) return 'bottom';
     if (sourceRect.x >= targetRect.x + targetRect.w - 12) return 'right';
@@ -17,6 +18,9 @@
   }
 
   function distributeSidePorts(cardRect, side, items, opts) {
+  if (!cardRect) return new Map();
+  items = Array.isArray(items) ? items : [];
+  opts = opts || {};
     items = Array.isArray(items) ? items : [];
     opts = opts || {};
     var minSpacing = Math.max(12, opts.minSpacing != null ? Number(opts.minSpacing) : MIN_PORT_SPACING);
@@ -56,6 +60,9 @@
   }
 
   function computeNonCrossingPortMap(edges, nodeRectsMap, opts) {
+  if (!edges || !nodeRectsMap) return { portsByEdge: new Map(), getPort: () => null };
+  edges = Array.isArray(edges) ? edges : [];
+  opts = opts || {};
     edges = Array.isArray(edges) ? edges : [];
     opts = opts || {};
     var toMap = nodeRectsMap instanceof Map
@@ -130,6 +137,8 @@
   }
 
   function buildNearestEdgeOrthogonalPath(fromPort, toPort, opts) {
+  if (!fromPort || !toPort) return { d: '', segments: [], points: [], midX: 0, midY: 0 };
+  opts = opts || {};
     opts = opts || {};
     var radius = opts.radius != null ? Number(opts.radius) : 8;
     var laneOffset = Number(opts.laneOffset) || 0;
