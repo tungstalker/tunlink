@@ -306,3 +306,15 @@ test('extraction helpers parse tags correctly', () => {
   assert.equal(phones.length, 1);
   assert.equal(phones[0].service, 'CLI');
 });
+
+test('buildGuideContextForAiPrompt handles fallback libBlock and malformed guide paths', () => {
+  const res = buildGuideContextForAiPrompt('hướng dẫn cài đặt ollama', { guidePath: 'nonexistent-guide-file.md', appVersion: '1.0.0' });
+  assert.strictEqual(typeof res, 'string');
+});
+
+test('extractFeedbackTagsFromReply handles maxItems limit and invalid JSON items gracefully', () => {
+  const reply = '[tunlink-feedback]{"title":"T1","body":"B1"}[/tunlink-feedback]\n[tunlink-feedback]{invalid}[/tunlink-feedback]\n[tunlink-feedback]{"title":"T2","body":"B2"}[/tunlink-feedback]';
+  const items = extractFeedbackTagsFromReply(reply, 1);
+  assert.strictEqual(items.length, 1);
+  assert.strictEqual(items[0].title, 'T1');
+});

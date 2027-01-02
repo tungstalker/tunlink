@@ -35,7 +35,7 @@ export class PeerHealer {
         if (this.options.simulateTransientFailure && attempts < retries) {
           throw new Error('Transient heartbeat timeout');
         }
-        return { peerId, status: 'healed', attempts, timestamp: Date.now() };
+        return { peerId: normalizedId, status: 'healed', attempts, timestamp: Date.now() };
       } catch (err) {
         lastError = err;
         if (attempts >= retries) {
@@ -52,13 +52,15 @@ export class PeerHealer {
     const safePeers = Array.isArray(peers) ? peers : [];
     const results = [];
     for (const peer of safePeers) {
+      const normalizedPeer = typeof peer === 'string' ? peer.trim() : peer;
+      const failurePeerId = normalizedPeer == null ? '' : String(normalizedPeer);
       try {
-        const res = await this.healPeer(peer);
+        const res = await this.healPeer(normalizedPeer);
         results.push(res);
       } catch (err) {
         const errMsg = err && typeof err.message === 'string' ? err.message : String(err);
-        this.failures.set(peer, errMsg);
-        results.push({ peerId: peer, status: 'failed', error: errMsg });
+        this.failures.set(failurePeerId, errMsg);
+        results.push({ peerId: failurePeerId, status: 'failed', error: errMsg });
       }
     }
     return results;

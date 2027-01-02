@@ -136,3 +136,23 @@ test('PeerHealer discoverPeer handles dead peers gracefully', async () => {
   assert.strictEqual(result.discovered, false);
   assert.strictEqual(result.reason, 'peer_not_found_in_registry');
 });
+
+test('PeerHealer isolates individual peer failures in monitorPeers without crashing', async () => {
+  const healer = new PeerHealer();
+  const results = await healer.monitorPeers(['node-alpha-1', 'peer-not-found', 'node-beta-2']);
+  assert.strictEqual(results.length, 3);
+  assert.strictEqual(results[0].status, 'healed');
+  assert.strictEqual(results[1].status, 'not_found');
+  assert.strictEqual(results[2].status, 'healed');
+});
+
+test('healPeer and monitorPeers standalone exports work correctly', async () => {
+  const singleResult = await healPeer('node-standalone-1');
+  assert.strictEqual(singleResult.peerId, 'node-standalone-1');
+  assert.strictEqual(singleResult.status, 'healed');
+
+  const batchResults = await monitorPeers(['node-stand-1', 'peer-not-found']);
+  assert.strictEqual(batchResults.length, 2);
+  assert.strictEqual(batchResults[0].status, 'healed');
+  assert.strictEqual(batchResults[1].status, 'not_found');
+});

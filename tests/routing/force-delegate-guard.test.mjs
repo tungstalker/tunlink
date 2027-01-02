@@ -80,3 +80,18 @@ test('evaluateForceDelegateGuard handles empty instruction and zero-user roster 
   assert.equal(resZeroRoster.forceDelegate, true);
   assert.ok(resZeroRoster.targetNode);
 });
+
+test('evaluateForceDelegateGuard handles normal prompt without command', () => {
+  const res = evaluateForceDelegateGuard('hello world');
+  assert.equal(res.forceDelegate, false);
+});
+
+test('evaluateForceDelegateGuard handles invalid input types safely', () => {
+  const resNull = evaluateForceDelegateGuard(null);
+  assert.equal(resNull.allow, true);
+  assert.equal(resNull.forceDelegate, false);
+
+  const resNum = evaluateForceDelegateGuard(12345);
+  assert.equal(resNum.allow, true);
+  assert.equal(resNum.forceDelegate, false);
+});

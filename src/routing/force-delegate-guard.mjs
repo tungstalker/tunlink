@@ -210,7 +210,7 @@ export function evaluateForceDelegateGuard(instruction = '', options = {}) {
       };
     }
 
-    const clean = String(instruction || '').trim();
+    const clean = typeof instruction === 'string' ? instruction.trim() : (instruction != null ? String(instruction).trim() : '');
     if (!clean) return { allow: true, forceDelegate: false, reason: '', matchedRule: null, targetNode: null, suggestedSubtasks: [] };
 
     const isExplanatoryQuestion = EXPLANATORY_QUESTION_RE.test(clean);
