@@ -125,7 +125,8 @@ export function validateProviderBinary(engine, binaryPath = '') {
 export function extractBrainCandidates(nodes = [], { aliasStore = null, ledger = null } = {}) {
   const candidates = [];
   for (const n of Array.isArray(nodes) ? nodes : []) {
-    const isFailed = n.health_monitor_fail === true || n.health_status === 'FAIL' || n.status === 'HEALTH_MONITOR_FAIL' || n.health_status === 'HEALTH_MONITOR_FAIL';
+    const statusVal = String(n.health_status || n.status || '').trim().toUpperCase();
+    const isFailed = n.health_monitor_fail === true || statusVal === 'FAIL' || statusVal === 'HEALTH_MONITOR_FAIL' || statusVal === 'UNHEALTHY';
     if (!n || n.online === false || isFailed) continue;
     const nodeId = String(n.nodeId || n.node_id || '').trim();
     if (!nodeId) continue;

@@ -175,12 +175,16 @@ export function isCliOrShellFailoverEligible(engine, workerRes) {
     if (eng === 'local-ai') return false;
     return true;
   }
+  if (workerRes?.peerNotFound === true || /peer_not_found|node not found|offline peer|unreachable node|network timeout|ETIMEDOUT|ECONNREFUSED/i.test(out)) {
+    if (eng && eng !== 'local-ai' && FAILOVER_ELIGIBLE_ENGINES.has(eng)) {
+      return true;
+    }
+    if (eng === 'claude' || eng === 'codex' || eng === 'gemini' || eng === 'agy' || eng === 'opencode' || eng === 'openclaw' || eng === 'hermes' || eng === 'shell') {
+      return true;
+    }
+  }
   if (!eng || eng === 'local-ai' || eng === 'splash' || eng === 'omlx' || eng === 'lmstudio' || eng === 'strata' || eng === 'basalt' || eng === 'magnitude' || eng === 'unsloth' || eng === 'gpt4all') return false;
   if (isThirdPartyAuthError(out)) return true;
-  if (workerRes?.peerNotFound === true || /peer_not_found|node not found|offline peer|unreachable node/i.test(out)) {
-    console.error('Peer not found:', workerRes?.peerNotFound, out);
-    return true;
-  }
   if (!FAILOVER_ELIGIBLE_ENGINES.has(eng)) return false;
   if (workerRes?.ok === false || workerRes?.quotaExhausted === true) return true;
   const rawOut = String(workerRes?.output || '');

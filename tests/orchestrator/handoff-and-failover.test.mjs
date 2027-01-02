@@ -123,3 +123,8 @@ test('isThirdPartyAuthError handles various auth strings', () => {
   assert.strictEqual(isThirdPartyAuthError('403 Forbidden'), true);
   assert.strictEqual(isThirdPartyAuthError('Everything is fine'), false);
 });
+
+test('isCliOrShellFailoverEligible handles peerNotFound and network timeout signals', () => {
+  const res = { peerNotFound: true, error: 'connection timed out' };
+  assert.strictEqual(isCliOrShellFailoverEligible('claude', res), true);
+});
