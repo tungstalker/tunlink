@@ -65,3 +65,13 @@ test('listEnabledLocalEngines filters enabled engines according to node capabili
   assert.ok(Array.isArray(enabled));
   assert.ok(enabled.some(e => e.key === 'ollama'));
 });
+
+test('filterFallbackRoster preserves online nodes when failedNode or nodeId is missing', () => {
+  const roster = [
+    { nodeId: 'n1', online: true },
+    { nodeId: 'n2', online: false },
+    { nodeId: 'n3', online: true }
+  ];
+  assert.deepEqual(filterFallbackRoster(roster, null, 'timeout').map((n) => n.nodeId), ['n1', 'n3']);
+  assert.deepEqual(filterFallbackRoster(roster, {}, '').map((n) => n.nodeId), ['n1', 'n3']);
+});

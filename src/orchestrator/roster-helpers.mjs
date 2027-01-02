@@ -2,9 +2,9 @@ import { inferNodeCapabilities } from '../capability-routing.mjs';
 
 export function filterFallbackRoster(roster, failedNode, errorMessage = '') {
   if (!Array.isArray(roster)) return [];
-  if (typeof failedNode?.nodeId !== 'string' || failedNode?.nodeId.trim() === '') return [];
+  const failedId = typeof failedNode?.nodeId === 'string' ? failedNode.nodeId.trim() : '';
 
-  const base = (roster || []).filter((n) => n && n.online !== false && n.nodeId !== failedNode?.nodeId);
+  const base = roster.filter((n) => n && n.online !== false && (!failedId || n.nodeId !== failedId));
   const isHubNetErr = /hub-relay|hub|relay|ECONNREFUSED|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|socket hang up|timeout|50[234]/i.test(String(errorMessage || ''));
   if (!isHubNetErr) return base;
 
