@@ -83,3 +83,40 @@ test('guardBoundaryPayload cleans and guards payload successfully', () => {
   assert.strictEqual(payload.prompt, 'Hello world');
   assert.strictEqual(payload.boundary, 'external');
 });
+
+test('fetchWithRetryAndCircuitBreaker success on first attempt', async () => {
+  resetCircuitBreaker();
+  const mockFetch = async () => ({ ok: true, status: 200, json: async () => ({ success: true }) });
+  const res = await fetchWithRetryAndCircuitBreaker('https://example.com/api', {}, mockFetch);
+  assert.strictEqual(res.ok, true);
+});
+
+test('fetchWithRetryAndCircuitBreaker retries and succeeds', async () => {
+  resetCircuitBreaker();
+  let attempts = 0;
+  const mockFetch = async () => {
+    attempts++;
+    if (attempts < 2) {
+      return { ok: false, status: 500 };
+    }
+    return { ok: true, status: 200 };
+  };
+  const res = await fetchWithRetryAndCircuitBreaker('https://example.com/api', { retries: 2, backoffMs: 10 }, mockFetch);
+  assert.strictEqual(res.ok, true);
+  assert.strictEqual(attempts, 2);
+});
+
+test('fetchWithRetryAndCircuitBreaker opens circuit breaker on repeated failures', async () => {
+  resetCircuitBreaker();
+  const mockFetch = async () => {
+    throw new Error('Network failure');
+  };
+  for (let i = 0; i < 3; i++) {
+    await assert.rejects(
+      () => fetchWithRetryAndCircuitBreaker('https://example.com/api', { retries: 0 }, mockFetch),
+      /Network failure/
+    );
+  }
+  const status = getCircuitBreakerStatus();
+  assert.strictEqual(status.state, 'OPEN');
+});

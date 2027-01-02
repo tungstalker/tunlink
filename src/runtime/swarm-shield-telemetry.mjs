@@ -34,36 +34,41 @@ export function resetCircuitBreaker() {
 
 export async function fetchWithRetryAndCircuitBreaker(url, options = {}, fetchFn = globalThis.fetch) {
   const now = Date.now();
-if (circuitBreakerState.state === 'OPEN') {
-  if (now - circuitBreakerState.lastFailureTime > circuitBreakerState.cooldownMs) {
-    circuitBreakerState.state = 'HALF-OPEN';
-  } else {
-    circuitBreakerState.healthMonitorFail = true;
-    throw new Error('Circuit breaker is OPEN');
+  if (circuitBreakerState.state === 'OPEN') {
+    if (now - circuitBreakerState.lastFailureTime > circuitBreakerState.cooldownMs) {
+      circuitBreakerState.state = 'HALF-OPEN';
+    } else {
+      circuitBreakerState.healthMonitorFail = true;
+      throw new Error('Circuit breaker is OPEN');
+    }
   }
-}
 
-  const retries = Number(options.retries ?? 2);
-  const backoffMs = Number(options.backoffMs ?? 200);
+  const retries = Number(options.retries ?? 3);
+  const backoffMs = Number(options.backoffMs ?? 100);
+  const maxBackoffMs = Number(options.maxBackoffMs ?? 5000);
 
   let lastErr = null;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
       const res = await fetchFn(url, options);
-      if (!res.ok && attempt < retries) {
-        throw new Error(`HTTP Error: ${res.status}`);
+      if (!res.ok) {
+        if (attempt < retries) {
+          throw new Error(`HTTP Error: ${res.status}`);
+        }
       }
-if (circuitBreakerState.state === 'HALF-OPEN' || circuitBreakerState.state === 'OPEN') {
-  if (!circuitBreakerState.healthMonitorFail) {
-    resetCircuitBreaker();
-  }
-  circuitBreakerState.healthMonitorFail = false;
-}
+      if (circuitBreakerState.state === 'HALF-OPEN' || circuitBreakerState.state === 'OPEN') {
+        if (!circuitBreakerState.healthMonitorFail) {
+          resetCircuitBreaker();
+        }
+        circuitBreakerState.healthMonitorFail = false;
+      }
+      circuitBreakerState.failures = 0;
       return res;
     } catch (err) {
       lastErr = err;
       if (attempt < retries) {
-        const delay = backoffMs * Math.pow(2, attempt);
+        const jitter = Math.random() * 50;
+        const delay = Math.min(maxBackoffMs, backoffMs * Math.pow(2, attempt) + jitter);
         await new Promise((resolve) => setTimeout(resolve, delay));
       }
     }

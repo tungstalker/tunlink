@@ -40,6 +40,7 @@ function resolveProfileId(req, url, body = {}, profileSessions = null) {
 }
 
 export async function handleOrchestratorRoutingRoutes(req, res, ctx = {}) {
+  if (!req || !res || !ctx) return false;
   if (ctx.phase && ctx.phase !== 'auth') return false;
   const pathname = ctx.pathname ?? '';
   if (pathname !== '/api/routing/orchestrator') return false;
@@ -47,6 +48,7 @@ export async function handleOrchestratorRoutingRoutes(req, res, ctx = {}) {
   const store = ctx.orchestratorBrainStore;
   const settingsStore = ctx.profileSettingsStore || null;
   const sendJson = ctx.sendJson;
+  if (typeof sendJson !== 'function') return false;
   if (!store && !settingsStore) {
     sendJson(res, 503, { ok: false, error: 'OrchestratorBrainStore unavailable' });
     return true;

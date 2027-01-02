@@ -72,6 +72,8 @@ export function stitchContinuationText(base = '', extra = '') {
 }
 
 export function parseDirectOllamaPullIntent(text = '') {
+  if (typeof text !== 'string') return null;
+
   try {
     if (text === null || text === undefined) return null;
     if (typeof text !== 'string' && typeof text !== 'number' && typeof text !== 'boolean') return null;

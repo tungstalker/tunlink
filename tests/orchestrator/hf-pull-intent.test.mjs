@@ -49,3 +49,9 @@ test('parseDirectOllamaPullIntent handles invalid model string inputs gracefully
   assert.strictEqual(parseDirectOllamaPullIntent('   '), null);
   assert.strictEqual(parseDirectOllamaPullIntent(false), null);
 });
+
+test('hf-pull-intent handles empty and boundary inputs cleanly', () => {
+  assert.strictEqual(parseDirectOllamaPullIntent(''), null);
+  assert.strictEqual(parseDirectOllamaPullIntent(null), null);
+  assert.strictEqual(parseDirectOllamaPullIntent(undefined), null);
+});

@@ -543,3 +543,62 @@ test('handleOrchestratorRoutingRoutes successfully retrieves orchestrator routin
   assert.equal(sentBody.ok, true);
   assert.equal(sentBody.config.mode, 'autonomous');
 });
+
+test('handleOrchestratorRoutingRoutes returns false on missing req/res/ctx', async () => {
+  const handled = await handleOrchestratorRoutingRoutes(null, null, null);
+  assert.strictEqual(handled, false);
+});
+
+test('handleOrchestratorRoutingRoutes ignores unmatched path', async () => {
+  let sent = false;
+  const res = {};
+  const ctx = {
+    pathname: '/api/other',
+    sendJson: () => { sent = true; }
+  };
+  const handled = await handleOrchestratorRoutingRoutes({}, res, ctx);
+  assert.strictEqual(handled, false);
+  assert.strictEqual(sent, false);
+});
+
+test('handleOrchestratorRoutingRoutes handles missing stores with 503', async () => {
+  let statusCode = 0;
+  let payload = null;
+  const res = {};
+  const ctx = {
+    pathname: '/api/routing/orchestrator',
+    sendJson: (r, status, data) => {
+      statusCode = status;
+      payload = data;
+    }
+  };
+  const handled = await handleOrchestratorRoutingRoutes({}, res, ctx);
+  assert.strictEqual(handled, true);
+  assert.strictEqual(statusCode, 503);
+  assert.strictEqual(payload.ok, false);
+  assert.strictEqual(payload.error, 'OrchestratorBrainStore unavailable');
+});
+
+test('handleOrchestratorRoutingRoutes handles GET with store successfully', async () => {
+  let statusCode = 0;
+  let payload = null;
+  const res = {};
+  const store = {
+    getConfig: () => ({ mode: 'autonomous' })
+  };
+  const ctx = {
+    pathname: '/api/routing/orchestrator',
+    orchestratorBrainStore: store,
+    sendJson: (r, status, data) => {
+      statusCode = status;
+      payload = data;
+    },
+    url: new URL('http://localhost/api/routing/orchestrator?taskType=code')
+  };
+  const handled = await handleOrchestratorRoutingRoutes({ method: 'GET' }, res, ctx);
+  assert.strictEqual(handled, true);
+  assert.strictEqual(statusCode, 200);
+  assert.strictEqual(payload.ok, true);
+  assert.strictEqual(payload.profile_id, 'default');
+  assert.deepEqual(payload.config, { mode: 'autonomous' });
+});
