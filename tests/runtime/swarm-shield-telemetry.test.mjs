@@ -120,3 +120,16 @@ test('fetchWithRetryAndCircuitBreaker opens circuit breaker on repeated failures
   const status = getCircuitBreakerStatus();
   assert.strictEqual(status.state, 'OPEN');
 });
+
+test('fetchWithRetryAndCircuitBreaker counts exhausted non-ok HTTP responses toward circuit breaker', async () => {
+  resetCircuitBreaker();
+  const mockFetch = async () => ({ ok: false, status: 503 });
+  for (let i = 0; i < 3; i++) {
+    const res = await fetchWithRetryAndCircuitBreaker('https://example.com/api', { retries: 0 }, mockFetch);
+    assert.strictEqual(res.ok, false);
+  }
+  const status = getCircuitBreakerStatus();
+  assert.strictEqual(status.failures, 3);
+  assert.strictEqual(status.state, 'OPEN');
+  resetCircuitBreaker();
+});

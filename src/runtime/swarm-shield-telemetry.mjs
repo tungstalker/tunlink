@@ -55,6 +55,12 @@ export async function fetchWithRetryAndCircuitBreaker(url, options = {}, fetchFn
         if (attempt < retries) {
           throw new Error(`HTTP Error: ${res.status}`);
         }
+        circuitBreakerState.failures += 1;
+        circuitBreakerState.lastFailureTime = Date.now();
+        if (circuitBreakerState.failures >= circuitBreakerState.threshold) {
+          circuitBreakerState.state = 'OPEN';
+        }
+        return res;
       }
       if (circuitBreakerState.state === 'HALF-OPEN' || circuitBreakerState.state === 'OPEN') {
         if (!circuitBreakerState.healthMonitorFail) {
