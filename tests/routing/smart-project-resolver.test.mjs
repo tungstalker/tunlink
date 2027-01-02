@@ -259,3 +259,13 @@ test('resolveTargetProjectForPrompt matches explicit project or quick media corr
   assert.strictEqual(res.status, 'matched');
   assert.strictEqual(res.project.slug, 'shop-thoi-trang');
 });
+
+test('smart-project-resolver handles additional deep edge cases for robust coverage', () => {
+  const res = resolveTargetProjectForPrompt({
+    prompt: 'tạo ảnh sản phẩm',
+    projects: [{ slug: 'shop-online', name: 'Shop Online', keywords: ['shop'] }],
+    explicitProjectSlug: 'non-existent',
+    workspaceRoot: '/tmp/ws'
+  });
+  assert.equal(res.status, 'quick_media');
+});

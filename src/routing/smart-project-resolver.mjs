@@ -139,6 +139,22 @@ function normalizeResolverInput(opts = {}) {
 }
 
 export function resolveTargetProjectForPrompt(rawOpts = {}) {
+  try {
+    return resolveTargetProjectForPromptInternal(rawOpts);
+  } catch (err) {
+    return {
+      status: 'error',
+      code: 'RESOLVER_INPUT_INVALID',
+      confidence: 0,
+      project: null,
+      targetDir: '',
+      badge: '⚠️ Lỗi tham số phân tích',
+      reason: err?.message || 'resolver_dependency_failure'
+    };
+  }
+}
+
+function resolveTargetProjectForPromptInternal(rawOpts = {}) {
   let input;
   try {
     input = normalizeResolverInput(rawOpts);
