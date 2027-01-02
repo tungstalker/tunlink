@@ -18,7 +18,7 @@
         <span id="hp-status-dot" style="width:8px;height:8px;border-radius:50%;background:#38bdf8;display:inline-block;"></span>
         <span id="hp-status-text">Swarm: Đang kiểm tra hệ thống...</span>
       </div>
-      <button type="button" id="btn-hp-refresh" class="hp-btn hp-btn-ghost" data-state="idle" aria-disabled="false" onclick="if(window.loadHelpRequests)window.loadHelpRequests();">🔄 Làm mới</button>
+      <button type="button" id="btn-hp-refresh" class="hp-btn hp-btn-ghost" data-state="idle" aria-disabled="false">🔄 Làm mới</button>
     </div>
   </header>
   <main class="hp-main">
@@ -81,7 +81,7 @@
         const res = await fetch('/api/metrics');
         if (!res.ok) throw new Error('Không thể tải metrics: ' + res.status);
         const data = await res.json();
-        const orchestratorActive = data.orchestratorActive || data.active || true;
+        const orchestratorActive = data.orchestratorActive ?? data.active ?? true;
         const peerHealerStatus = data.peerHealer || data.healerStatus || 'active';
         
         if (statusText && statusDot) {
@@ -122,9 +122,12 @@
 
       // Wire up tab toggle listeners for pending / done help requests
       document.addEventListener('click', (e) => {
-        const tabBtn = e.target.closest('[data-hp-tab]');
+        const target = e.target;
+        const tabBtn = target && typeof target.closest === 'function'
+          ? target.closest('[data-hp-tab]')
+          : null;
         if (!tabBtn) return;
-        
+
         // Prevent redundant clicks
         if (tabBtn.classList.contains('active')) return;
 
@@ -134,9 +137,12 @@
         });
         tabBtn.classList.add('active');
         tabBtn.setAttribute('aria-selected', 'true');
-        
+
+        const selectedTab = tabBtn.getAttribute('data-hp-tab');
         if (typeof window.switchHelpTab === 'function') {
-          window.switchHelpTab(tabBtn.getAttribute('data-hp-tab'));
+          window.switchHelpTab(selectedTab);
+        } else if (typeof window.loadHelpRequests === 'function') {
+          window.loadHelpRequests();
         }
       });
 
@@ -155,10 +161,7 @@
           if (modal) modal.classList.add('hidden');
         });
       }
-    });
-  </script>
-</body>
-</html>
+
       // Add listener for auth form submission
       const authForm = document.getElementById('hp-arch-auth-form');
       if (authForm) {
@@ -191,3 +194,5 @@
       }
     });
   </script>
+</body>
+</html>

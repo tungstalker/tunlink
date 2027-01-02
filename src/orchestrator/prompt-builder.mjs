@@ -26,14 +26,14 @@ export function buildDirectSystemPrompt(options = {}) {
     liveTelemetryHint = '',
     activeProfileContextHint = ''
   } = safeOpts;
-  const safeInstruction = String(instruction || '');
+  const safeInstruction = (instruction !== null && instruction !== undefined) ? String(instruction) : '';
   if (safeInstruction.length > 500000) {
     throw new Error('Instruction exceeds maximum allowed length of 500,000 characters');
   }
   const dateTimeCtx = formatCurrentDateTimeContext();
   const baseLine = `Bạn là trợ lý AI của hệ thống TunLink đang chạy trên máy ${nodeName}. ${dateTimeCtx.promptLine} Trả lời ngắn gọn, rõ ràng bằng tiếng Việt. TUYỆT ĐỐI không làm qua loa, không bỏ sót ý, không viết placeholder kiểu '// ... phần còn lại', và không báo hoàn thành nếu chưa đưa đủ kết quả thực tế.`;
-  const category = classifyRoutingCategory(instruction);
-  const weight = classifyTaskWeight(instruction, { contextLength: String(instruction || '').length });
+  const category = classifyRoutingCategory(safeInstruction);
+  const weight = classifyTaskWeight(safeInstruction, { contextLength: safeInstruction.length });
   const isHeavyAuditOrRefactor = weight === 'heavy' || /(refactor|audit|kiến trúc|architecture|tối ưu toàn bộ|viết lại)/i.test(String(instruction || ''));
   const isSimpleFastChat = !projectId && category === 'fast_chat' && !isHeavyAuditOrRefactor;
 

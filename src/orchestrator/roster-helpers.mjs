@@ -1,6 +1,9 @@
 import { inferNodeCapabilities } from '../capability-routing.mjs';
 
 export function filterFallbackRoster(roster, failedNode, errorMessage = '') {
+  if (!Array.isArray(roster)) return [];
+  if (typeof failedNode?.nodeId !== 'string' || failedNode?.nodeId.trim() === '') return [];
+
   const base = (roster || []).filter((n) => n && n.online !== false && n.nodeId !== failedNode?.nodeId);
   const isHubNetErr = /hub-relay|hub|relay|ECONNREFUSED|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|socket hang up|timeout|50[234]/i.test(String(errorMessage || ''));
   if (!isHubNetErr) return base;
@@ -19,6 +22,8 @@ export function filterFallbackRoster(roster, failedNode, errorMessage = '') {
 }
 
 export function buildAiRoster(nodes, { includeOffline = false, activeWorkByNode = null } = {}) {
+  if (!Array.isArray(nodes)) return [];
+
   return (nodes || [])
     .filter((n) => n && (includeOffline || n.online))
     .map((n) => {
