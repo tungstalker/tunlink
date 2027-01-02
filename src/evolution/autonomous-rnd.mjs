@@ -350,10 +350,10 @@ export function buildSwarmResearchFanOutSubtasks({ snapshot = {}, openBugs = [],
 
 export function shouldEscalateNodeOffline(options = {}) {
   const safeOpts = options && typeof options === 'object' ? options : {};
-  const nodeId = typeof safeOpts.nodeId === 'string' ? safeOpts.nodeId : (safeOpts.nodeId ? String(safeOpts.nodeId) : '');
+  const nodeId = typeof safeOpts.nodeId === 'string' ? safeOpts.nodeId : (safeOpts.nodeId != null ? String(safeOpts.nodeId) : '');
   const reason = safeOpts.reason;
   const updaterStatus = safeOpts.updaterStatus;
-  if (!nodeId || !nodeId.trim()) return false;
+  if (!nodeId || !String(nodeId).trim()) return false;
   if (/^(updating|restarting|applying)$/i.test(String(updaterStatus || '').trim())) return false;
   if (/(update[-_ ]?restart|shutdown|manual[-_ ]?stop|graceful|planned)/i.test(String(reason || ''))) return false;
   return true;

@@ -144,3 +144,11 @@ test('autonomous-rnd: buildAutonomousResearchQuery handles null/undefined inputs
   assert.ok(typeof q === 'string');
   assert.ok(q.length > 0);
 });
+
+test('autonomous-rnd: shouldEscalateNodeOffline handles missing and malformed options defensively', () => {
+  assert.strictEqual(shouldEscalateNodeOffline(null), false);
+  assert.strictEqual(shouldEscalateNodeOffline(undefined), false);
+  assert.strictEqual(shouldEscalateNodeOffline({}), false);
+  assert.strictEqual(shouldEscalateNodeOffline({ nodeId: null }), false);
+  assert.strictEqual(shouldEscalateNodeOffline({ nodeId: 123, reason: 'crash' }), true);
+});

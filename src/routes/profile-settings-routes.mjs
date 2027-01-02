@@ -86,8 +86,12 @@ export async function handleProfileSettingsRoutes(req, res, ctx = {}) {
   }
 
   if (pathname === '/api/profiles/settings' && (req.method === 'PATCH' || req.method === 'POST')) {
+    if (typeof readJsonBody !== 'function') {
+      sendJson(res, 500, { ok: false, code: 'INTERNAL_ERROR', error: 'Missing readJsonBody' });
+      return true;
+    }
     const body = await readJsonBody(req).catch(() => null);
-    if (!body || typeof body !== 'object') {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
       sendJson(res, 400, { ok: false, code: 'INVALID_JSON_BODY', error: 'Malformed or non-object JSON body' });
       return true;
     }

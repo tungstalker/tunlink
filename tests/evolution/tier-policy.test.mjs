@@ -96,3 +96,19 @@ test('tier-policy defensive checks for edge cases', () => {
   assert.strictEqual(result.tier, 3);
   assert.strictEqual(result.category, 'empty');
 });
+
+test('evaluateChangedFilesPolicy handles empty input and actor variations robustly', () => {
+  const res1 = evaluateChangedFilesPolicy(null, { actor: 'local-ai' });
+  assert.strictEqual(res1.allowed, true);
+  assert.strictEqual(res1.tier, 3);
+  assert.strictEqual(res1.decision, 'AUTO_PROMOTE');
+
+  const res2 = evaluateChangedFilesPolicy([], { actor: 'human-owner' });
+  assert.strictEqual(res2.allowed, true);
+  assert.strictEqual(res2.tier, 3);
+
+  const res3 = evaluateChangedFilesPolicy('src/auth.mjs', { actor: 'local-ai' });
+  assert.strictEqual(res3.allowed, false);
+  assert.strictEqual(res3.tier, 1);
+  assert.strictEqual(res3.decision, 'BLOCK_LAYER1');
+});

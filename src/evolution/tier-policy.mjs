@@ -91,9 +91,22 @@ export function classifyEvolutionTier(filePath = '') {
 export function evaluateChangedFilesPolicy(changedFiles = [], { actor = 'local-ai' } = {}) {
   const normActor = String(actor || 'local-ai').trim().toLowerCase();
   const isLocalAi = normActor === 'local-ai' || normActor === 'autonomous' || normActor === 'bot';
-  const files = (Array.isArray(changedFiles) ? changedFiles : [])
+  const rawFiles = Array.isArray(changedFiles) ? changedFiles : (changedFiles ? [changedFiles] : []);
+  const files = rawFiles
     .map((f) => normalizeRepoPath(f))
     .filter((f) => f && typeof f === 'string');
+  if (files.length === 0) {
+    return {
+      allowed: true,
+      tier: 3,
+      decision: 'AUTO_PROMOTE',
+      reason: 'No changed files provided or empty input.',
+      blockedFiles: [],
+      layer1Files: [],
+      layer2Files: [],
+      classifications: []
+    };
+  }
   const classifications = files.map((f) => classifyFileTier(f));
 
   const layer1Items = classifications.filter((c) => c.tier === 1);
