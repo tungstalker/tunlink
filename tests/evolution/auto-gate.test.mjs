@@ -184,3 +184,11 @@ test('runEvolutionAutoGate handles null or invalid options safely', () => {
   assert.equal(typeof res.ok, 'boolean');
   assert.ok(res.checks);
 });
+
+test('auto-gate: runSmokeAndTargetedTests handles non-array testFiles input robustly', () => {
+  const res = runSmokeAndTargetedTests({
+    worktreeDir: process.cwd(),
+    testFiles: 'not-an-array'
+  });
+  assert.equal(typeof res.ok, 'boolean');
+});

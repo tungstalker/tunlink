@@ -91,6 +91,10 @@ export async function handleProfileSettingsRoutes(req, res, ctx = {}) {
       sendJson(res, 400, { ok: false, code: 'INVALID_JSON_BODY', error: 'Malformed or non-object JSON body' });
       return true;
     }
+    if (body.settings && typeof body.settings !== 'object') {
+      sendJson(res, 400, { ok: false, code: 'INVALID_SETTINGS_OBJECT', error: 'Settings field must be an object' });
+      return true;
+    }
     if (!profileSettingsStore) {
       sendJson(res, 503, { ok: false, code: 'PROFILE_SETTINGS_UNAVAILABLE', error: 'ProfileSettingsStore unavailable' });
       return true;

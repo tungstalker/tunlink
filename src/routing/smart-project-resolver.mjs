@@ -182,7 +182,7 @@ export function resolveTargetProjectForPrompt(rawOpts = {}) {
       };
     }
     // Gracefully handle peer_not_found / health monitor failure incidents without crashing
-    if (explicitProjectSlug === 'peer_not_found' || explicitProjectSlug === 'health_monitor_fail' || explicitProjectSlug.startsWith('peer_')) {
+    if (explicitProjectSlug === 'peer_not_found' || explicitProjectSlug === 'health_monitor_fail' || String(explicitProjectSlug).startsWith('peer_')) {
       return {
         status: 'quick_media',
         confidence: 0.9,

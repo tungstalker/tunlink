@@ -102,7 +102,8 @@ export function runSmokeAndTargetedTests({
   if (fs.existsSync(path.join(root, smokeRel))) {
     targets.push(smokeRel);
   }
-  for (const tf of Array.isArray(testFiles) ? testFiles : []) {
+  const safeTestFiles = Array.isArray(testFiles) ? testFiles : [];
+  for (const tf of safeTestFiles) {
     const rel = normalizeRepoPath(tf);
     if (!rel || targets.includes(rel)) continue;
     if (fs.existsSync(path.join(root, rel))) {

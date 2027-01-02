@@ -15,3 +15,20 @@ test('profile settings routes handles non-matching path gracefully', async () =>
   const handled = await handleProfileSettingsRoutes(req, res, ctx);
   assert.strictEqual(handled, false);
 });
+
+test('profile settings routes validates settings object type on patch/post', async () => {
+  let status = null;
+  let body = null;
+  const req = { method: 'PATCH' };
+  const res = {};
+  const ctx = {
+    phase: 'auth',
+    pathname: '/api/profiles/settings',
+    readJsonBody: async () => ({ settings: 'not-an-object' }),
+    sendJson: (r, s, b) => { status = s; body = b; }
+  };
+  const handled = await handleProfileSettingsRoutes(req, res, ctx);
+  assert.strictEqual(handled, true);
+  assert.strictEqual(status, 400);
+  assert.strictEqual(body.code, 'INVALID_SETTINGS_OBJECT');
+});
