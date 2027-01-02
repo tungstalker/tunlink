@@ -375,3 +375,14 @@ test('local-first-policy handles empty and malformed options safely', () => {
   const emptyRes = resolveLocalFirstWorker({});
   assert.strictEqual(emptyRes.strategy, 'fallback');
 });
+
+test('resolveLocalFirstWorker handles edge cases with zero nodes and non-object options', () => {
+  const res = resolveLocalFirstWorker('llm', [], 0, null);
+  assert.strictEqual(res.strategy, 'fallback');
+  assert.strictEqual(res.engine, 'external-api');
+});
+
+test('isMacMiniM6Available handles nodes with null or missing slots and platform metadata', () => {
+  const node = { nodeName: 'Quangs-Mac-Mini.local', online: true, platform: 'darwin', slots: null, maxSlots: null };
+  assert.strictEqual(isMacMiniM6Available(node), true);
+});

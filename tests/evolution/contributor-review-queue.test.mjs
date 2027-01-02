@@ -366,3 +366,31 @@ test('ContributorReviewQueue: handles null and invalid submitProposal input grac
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('contributor review queue edge cases and validation', async () => {
+  const tmpDir = path.join(process.cwd(), 'data', 'test-queue-' + Date.now());
+  try {
+    const queue = new ContributorReviewQueue({ dataDir: tmpDir });
+    const listRes = queue.listProposals();
+    assert.strictEqual(listRes.ok, true);
+    assert.strictEqual(listRes.counts.total, 0);
+
+    assert.strictEqual(containsLikelySecret('normal text without keys'), false);
+    assert.strictEqual(containsLikelySecret('-----BEGIN ' + 'PRIVATE KEY-----'), true);
+
+    const sensitivity = classifyCoreSecuritySensitivity(['src/server.mjs', 'custom-modules/test.mjs']);
+    assert.strictEqual(sensitivity.touchesCoreOrSecurity, true);
+
+    const directive = buildContributorAiReviewDirective({
+      contributor: 'alice',
+      files: ['custom-modules/test.mjs'],
+      summary: 'Test summary',
+      reason: 'Core protection'
+    });
+    assert.strictEqual(directive.action, 'AGGREGATE_FOR_OWNER_REVIEW');
+  } finally {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {}
+  }
+});

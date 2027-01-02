@@ -44,8 +44,9 @@ function isMacMiniM6Node(node) {
 }
 
 function resolveNodeEngine(node) {
+  if (!node || typeof node !== 'object') return 'local-ai';
   if (node?.splashActive === true || node?.splashAvailable === true) return 'splash';
-  if (Array.isArray(node?.detected_engines) && node.detected_engines.some((e) => e?.running && String(e.type || '').toLowerCase() === 'splash')) {
+  if (Array.isArray(node?.detected_engines) && node.detected_engines.some((e) => e && e?.running && String(e.type || '').toLowerCase() === 'splash')) {
     return 'splash';
   }
   return 'local-ai';
