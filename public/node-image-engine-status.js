@@ -3,9 +3,21 @@
 
 const IMAGE_ENGINE_MAX_RETRIES = 3;
 const IMAGE_ENGINE_BASE_DELAY_MS = 800;
+const CIRCUIT_BREAKER_THRESHOLD = 5;
+let failureCount = 0;
+let lastFailureTime = 0;
+const CIRCUIT_OPEN_DURATION = 30000;
 
 function _sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+function _isCircuitOpen() {
+  if (failureCount >= CIRCUIT_BREAKER_THRESHOLD) {
+    if (Date.now() - lastFailureTime < CIRCUIT_OPEN_DURATION) return true;
+    failureCount = 0;
+  }
+  return false;
 }
 
 /**
@@ -63,6 +75,10 @@ export async function fetchNodeImageEngineStatus(nodeId, opts = {}) {
   let lastRes = null;
   let lastData = null;
 
+  if (_isCircuitOpen()) {
+    return { ok: false, engine: null, status: 'unreachable', error: 'Circuit breaker open', raw: null };
+  }
+
   for (let attempt = 0; attempt <= IMAGE_ENGINE_MAX_RETRIES; attempt++) {
     try {
       lastRes = await fetch(url, {
@@ -99,6 +115,9 @@ export async function fetchNodeImageEngineStatus(nodeId, opts = {}) {
       }
     }
   }
+
+  failureCount++;
+  lastFailureTime = Date.now();
 
   // All retries exhausted – return last known state
   return {

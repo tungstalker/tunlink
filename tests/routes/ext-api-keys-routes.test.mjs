@@ -34,3 +34,52 @@ test('handleExtApiKeysRoutes - handles missing key on rotate error gracefully', 
   assert.equal(responseBody.ok, false);
   assert.equal(responseBody.code, 'KEY_NOT_FOUND');
 });
+
+test('handleExtApiKeysRoutes - handles key deletion', async () => {
+  const req = { method: 'DELETE', url: new URL('http://localhost/api/ext-api/keys/key123') };
+  let responseStatus = null;
+  let deletedId = null;
+  const res = {};
+  const ctx = {
+    phase: 'auth',
+    pathname: '/api/ext-api/keys/key123',
+    url: new URL('http://localhost/api/ext-api/keys/key123'),
+    config: { nodeId: 'node-1' },
+    sendJson: (r, status, body) => { responseStatus = status; },
+    externalApi: {
+      getKeyById: () => ({ id: 'key123' }),
+      deleteKey: (id) => { deletedId = id; return { ok: true }; }
+    }
+  };
+  const handled = await handleExtApiKeysRoutes(req, res, ctx);
+  assert.equal(handled, true);
+  assert.equal(responseStatus, 200);
+  assert.equal(deletedId, 'key123');
+});
+
+test('handleExtApiKeysRoutes - handles key test action', async () => {
+  const req = { method: 'POST', url: new URL('http://localhost/api/ext-api/keys/key123/test') };
+  let responseBody = null;
+  const res = {};
+  const ctx = {
+    phase: 'auth',
+    pathname: '/api/ext-api/keys/key123/test',
+    config: { nodeId: 'node-1' },
+    sendJson: (r, status, body) => { responseBody = body; },
+    readJsonBody: async () => ({}),
+    getLinkedNodes: async () => [],
+    syncNodeSlots: () => ({ nodeToSlot: {} }),
+    saveConfig: () => {},
+    aiPool: { getPublicState: () => ({}) },
+    externalApi: {
+      getKeyById: () => ({ id: 'key123' }),
+      listModelsForKey: () => ({ data: [] }),
+      getEligibleNodesForKey: () => [],
+      revealKeySecret: () => ({ secret: 'secret123' })
+    }
+  };
+  const handled = await handleExtApiKeysRoutes(req, res, ctx);
+  assert.equal(handled, true);
+  assert.equal(responseBody.ok, true);
+  assert.equal(responseBody.hasStoredSecret, true);
+});
