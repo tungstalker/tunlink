@@ -4,13 +4,12 @@
 export function normalizeRoster(roster) {
   if (!Array.isArray(roster)) return [];
   return roster
-    .filter((w) => w && typeof w === 'object')
+    .filter((w) => w && typeof w === 'object' && w.id !== undefined && w.id !== null && String(w.id).trim().length > 0)
     .map((w) => ({
-      id: String(w.id ?? ''),
+      id: String(w.id),
       skills: Array.isArray(w.skills) ? w.skills.map(String) : [],
       capacity: Number.isFinite(w.capacity) ? w.capacity : 0,
-    }))
-    .filter((w) => w.id.length > 0);
+    }));
 }
 
   export function selectWorker(roster, requiredSkill, currentLoad = {}) {

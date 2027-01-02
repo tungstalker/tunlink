@@ -300,3 +300,70 @@ test('getM6Status reports counts and names accurately', () => {
   assert.equal(status.availableM6, 1);
   assert.deepEqual(status.names, ['Quangs-Mac-Mini.local']);
 });
+
+test('isLocalFirstTask handles invalid inputs gracefully', () => {
+  assert.strictEqual(isLocalFirstTask(null), false);
+  assert.strictEqual(isLocalFirstTask(''), false);
+  assert.strictEqual(isLocalFirstTask(123), false);
+  assert.strictEqual(isLocalFirstTask('llm'), true);
+  assert.strictEqual(isLocalFirstTask('MAP-1'), true);
+  assert.strictEqual(isLocalFirstTask('unknown'), false);
+});
+
+test('isMacMiniM6Available validates node health and slots', () => {
+  assert.strictEqual(isMacMiniM6Available(null), false);
+  assert.strictEqual(isMacMiniM6Available({}), false);
+
+  const validNode = {
+    nodeName: 'Quangs-Mac-Mini.local',
+    online: true,
+    slots: 1,
+    maxSlots: 4,
+  };
+  assert.strictEqual(isMacMiniM6Available(validNode), true);
+
+  const overloadedNode = {
+    nodeName: 'Quangs-Mac-Mini.local',
+    online: true,
+    slots: 4,
+    maxSlots: 4,
+  };
+  assert.strictEqual(isMacMiniM6Available(overloadedNode), false);
+});
+
+test('roundRobinM6Index computes correct indices', () => {
+  assert.strictEqual(roundRobinM6Index(0, 2), 0);
+  assert.strictEqual(roundRobinM6Index(1, 2), 1);
+  assert.strictEqual(roundRobinM6Index(2, 2), 0);
+  assert.strictEqual(roundRobinM6Index(-1, 2), 1);
+  assert.strictEqual(roundRobinM6Index(0, 0), -1);
+});
+
+test('resolveLocalFirstWorker fallback and success paths', () => {
+  const res1 = resolveLocalFirstWorker('unknown-task', []);
+  assert.strictEqual(res1.strategy, 'fallback');
+  assert.strictEqual(res1.engine, 'external-api');
+
+  const nodes = [
+    {
+      nodeName: 'Tungs-Mac-Mini.local',
+      online: true,
+      slots: 0,
+      maxSlots: 4,
+    },
+  ];
+  const res2 = resolveLocalFirstWorker('llm', nodes);
+  assert.strictEqual(res2.strategy, 'local-first');
+  assert.strictEqual(res2.nodeId, 'Tungs-Mac-Mini.local');
+});
+
+test('getM6Status returns correct counters and names', () => {
+  const nodes = [
+    { nodeName: 'Quangs-Mac-Mini.local', online: true, slots: 0, maxSlots: 2 },
+    { nodeName: 'OtherNode.local', online: true, slots: 0, maxSlots: 2 },
+  ];
+  const status = getM6Status(nodes);
+  assert.strictEqual(status.totalM6, 1);
+  assert.strictEqual(status.availableM6, 1);
+  assert.deepStrictEqual(status.names, ['Quangs-Mac-Mini.local']);
+});

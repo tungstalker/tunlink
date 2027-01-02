@@ -28,6 +28,7 @@ function getNodeName(node) {
 }
 
 function getNodeId(node) {
+  if (!node || typeof node !== 'object') return '';
   return String(node?.nodeId || node?.id || node?.nodeName || node?.name || '').trim();
 }
 

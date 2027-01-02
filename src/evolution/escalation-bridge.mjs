@@ -210,7 +210,7 @@ export function findMatchingPendingEscalation(helpRequests, payload = {}) {
 }
 
 export function upsertEvolutionEscalation(helpRequests, payload = {}, { issueId = '' } = {}) {
-  if (!helpRequests || typeof helpRequests !== 'object') {
+  if (!helpRequests || typeof helpRequests !== 'object' || typeof helpRequests.create !== 'function') {
     return { ok: false, created: false, merged: false, item: null };
   }
   const existing = findMatchingPendingEscalation(helpRequests, payload);

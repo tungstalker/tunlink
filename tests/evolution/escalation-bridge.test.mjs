@@ -253,3 +253,10 @@ test('escalation-bridge boundary validation and extra resilience checks', () => 
   const cleanTitleResult = stripEscalationTitlePrefixes('Khắc phục lỗi: Boundary check failure (iss-555)');
   assert.strictEqual(cleanTitleResult, 'Boundary check failure');
 });
+
+test('escalation-bridge robustness for malformed helpRequests store without create', () => {
+  const malformedHR = { get: () => null, list: () => [], items: [] };
+  const res = upsertEvolutionEscalation(malformedHR, { title: 'Test Escalation' });
+  assert.strictEqual(res.ok, false);
+  assert.strictEqual(res.created, false);
+});
