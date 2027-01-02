@@ -173,6 +173,10 @@ export async function handleStudioWorkflowsRoutes(req, res, ctx = {}) {
   }
 
   if (req.method === 'GET' && pathname === '/api/studio/web-ai/status') {
+    if (!unifiedWebAiBridge || typeof unifiedWebAiBridge.getStatus !== 'function') {
+      sendJson(res, 503, { ok: false, error: 'Web AI bridge not available' });
+      return true;
+    }
     sendJson(res, 200, unifiedWebAiBridge.getStatus(url.searchParams.get('provider') || ''));
     return true;
   }

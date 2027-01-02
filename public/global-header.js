@@ -5,6 +5,7 @@
  */
 (function () {
   'use strict';
+  if (typeof window === 'undefined') return;
   if (window.__TUNLINK_GLOBAL_HEADER_INIT__) return;
   window.__TUNLINK_GLOBAL_HEADER_INIT__ = true;
 

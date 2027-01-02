@@ -128,3 +128,14 @@ test('isCliOrShellFailoverEligible handles peerNotFound and network timeout sign
   const res = { peerNotFound: true, error: 'connection timed out' };
   assert.strictEqual(isCliOrShellFailoverEligible('claude', res), true);
 });
+
+test('prepareSubtaskExecutionInput handles null or invalid inputs gracefully', () => {
+  const res1 = prepareSubtaskExecutionInput(null, null);
+  assert.strictEqual(res1.isShell, false);
+  assert.strictEqual(res1.ok, true);
+  assert.strictEqual(res1.instruction, '\n\n');
+
+  const res2 = prepareSubtaskExecutionInput(undefined, undefined);
+  assert.strictEqual(res2.isShell, false);
+  assert.strictEqual(res2.ok, true);
+});

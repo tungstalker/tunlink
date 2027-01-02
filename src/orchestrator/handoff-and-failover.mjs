@@ -12,8 +12,10 @@ export { isShellEngine, resolvePureShellCommand };
 const FINISHED_UPSTREAM_STATUSES = FINISHED_OR_INTERRUPTED_UPSTREAM_STATUSES;
 
 export function prepareSubtaskExecutionInput(sub = {}, ctx = {}) {
-  if (isShellEngine(sub)) {
-    const resolved = resolvePureShellCommand(sub);
+  const safeSub = sub && typeof sub === 'object' ? sub : {};
+  const safeCtx = ctx && typeof ctx === 'object' ? ctx : {};
+  if (isShellEngine(safeSub)) {
+    const resolved = resolvePureShellCommand(safeSub);
     return {
       isShell: true,
       ok: resolved.ok,
@@ -34,10 +36,11 @@ export function prepareSubtaskExecutionInput(sub = {}, ctx = {}) {
     harness = null,
     localMemory = null,
     memoryContext = ''
-  } = ctx || {};
+  } = safeCtx;
+  const subInstruction = safeSub.instruction || '';
   let effectiveInstruction = workerProjectCtx
-    ? `${workerProjectCtx}\n\n${sub.instruction || ''}\n\n${interAiBlock}`
-    : `${sub.instruction || ''}\n\n${interAiBlock}`;
+    ? `${workerProjectCtx}\n\n${subInstruction}\n\n${interAiBlock}`
+    : `${subInstruction}\n\n${interAiBlock}`;
   if (obsWorkerHint) {
     effectiveInstruction = `${effectiveInstruction}\n\n${obsWorkerHint}`;
   }
