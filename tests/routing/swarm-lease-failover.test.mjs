@@ -161,3 +161,10 @@ test('SwarmLeaseFailover respects lease expiration during active checks', () => 
   assert.strictEqual(swarm.isLeaseValid('m-ttl'), false);
   assert.strictEqual(swarm.getActiveLeases().length, 0);
 });
+
+test('SwarmLeaseFailover handles invalid member inputs correctly', () => {
+  const failover = createSwarmFailover();
+  assert.throws(() => failover.acquire(null), /memberId must be a non-empty string/);
+  assert.throws(() => failover.acquire(123), /memberId must be a non-empty string/);
+  assert.throws(() => failover.acquire(''), /memberId must be a non-empty string/);
+});

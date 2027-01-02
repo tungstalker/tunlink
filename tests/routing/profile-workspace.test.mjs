@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { diagnosePeerHealerHealth, sanitizeProfileIdForPath } from '../../src/routing/profile-workspace.mjs';
+import { diagnosePeerHealerHealth, sanitizeProfileIdForPath, normalizeProfileWorkspace, defaultWorkspaceRootForProfile } from '../../src/routing/profile-workspace.mjs';
 
 test('diagnosePeerHealerHealth handles HEALTH_MONITOR_FAIL scenarios robustly', () => {
   const resFail = diagnosePeerHealerHealth({ status: 'HEALTH_MONITOR_FAIL', latencyMs: 6000, error: 'Timeout' });
@@ -43,4 +43,16 @@ test('diagnosePeerHealerHealth handles null error object gracefully', () => {
   const res = diagnosePeerHealerHealth({ status: 'HEALTH_MONITOR_FAIL', latencyMs: 100, error: null });
   assert.equal(res.healthy, false);
   assert.equal(res.code, 'HEALTH_MONITOR_FAIL');
+});
+
+test('normalizeProfileWorkspace handles null and missing profileId safely', () => {
+  const res = normalizeProfileWorkspace({}, { profileId: '', dataDir: '' });
+  assert.equal(res.error, 'Invalid or missing profile ID');
+  assert.equal(res.workspaceRoot, null);
+});
+
+test('defaultWorkspaceRootForProfile handles path traversal in profileId', () => {
+  assert.throws(() => {
+    defaultWorkspaceRootForProfile('../etc');
+  }, /Path traversal detected in profileId/);
 });

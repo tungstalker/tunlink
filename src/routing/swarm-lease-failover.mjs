@@ -84,6 +84,9 @@ export class SwarmLeaseFailover {
   }
 
   acquire(memberId) {
+    if (typeof memberId !== 'string' || !memberId.trim()) {
+      throw new Error('SwarmLeaseFailover: memberId must be a non-empty string');
+    }
     const member = this.#members.find((m) => m.id === memberId);
     if (!member) throw new Error(`SwarmLeaseFailover: unknown member "${memberId}"`);
     if (member.healthy === false) return null;

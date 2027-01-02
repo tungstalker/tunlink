@@ -71,7 +71,7 @@ export function assertInsideCustomModulesDir(customModulesDir, targetPath) {
   const baseAbs = path.resolve(String(customModulesDir || CUSTOM_MODULES_DIR_NAME));
   const targetAbs = path.resolve(baseAbs, String(targetPath || ''));
   const rel = path.relative(baseAbs, targetAbs);
-  if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+  if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
     throw makeAccessError(
       `Từ chối ghi ngoài vùng cách ly ${CUSTOM_MODULES_DIR_NAME}/`,
       'CUSTOM_MODULE_PATH_ESCAPE',
@@ -81,7 +81,12 @@ export function assertInsideCustomModulesDir(customModulesDir, targetPath) {
   return targetAbs;
 }
 
-export function evaluateEvolutionWriteAccess({ targetPath = '', ownerDevMode = false, repoRoot = process.cwd(), contributor = 'contributor' } = {}) {
+export function evaluateEvolutionWriteAccess(options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const targetPath = opts.targetPath || '';
+  const ownerDevMode = Boolean(opts.ownerDevMode);
+  const repoRoot = opts.repoRoot || process.cwd();
+  const contributor = opts.contributor || 'contributor';
   const raw = String(targetPath || '').trim();
   const norm = path.isAbsolute(raw)
     ? normalizeRepoPath(path.relative(path.resolve(repoRoot), raw))
@@ -185,13 +190,18 @@ export class CustomModuleManager {
 
   toggleModule(id, enabled) {
     const cleanId = String(id || '').trim();
-    if (!MODULE_ID_RE.test(cleanId)) {
+    if (!cleanId || !MODULE_ID_RE.test(cleanId)) {
       throw makeAccessError('id module không hợp lệ', 'INVALID_MODULE_ID', 400);
     }
     if (typeof enabled !== 'boolean') {
       throw makeAccessError('enabled phải là boolean', 'INVALID_INPUT', 400);
     }
-    const manifestPath = assertInsideCustomModulesDir(this.customModulesDir, path.join(cleanId, 'module.json'));
+    let manifestPath;
+    try {
+      manifestPath = assertInsideCustomModulesDir(this.customModulesDir, path.join(cleanId, 'module.json'));
+    } catch (err) {
+      throw makeAccessError('id module không hợp lệ', 'INVALID_MODULE_ID', 400);
+    }
     if (!fs.existsSync(manifestPath)) {
       throw makeAccessError(`Không tìm thấy module ${cleanId}`, 'MODULE_NOT_FOUND', 404);
     }
@@ -203,10 +213,15 @@ export class CustomModuleManager {
 
   deleteModule(id) {
     const cleanId = String(id || '').trim();
-    if (!MODULE_ID_RE.test(cleanId)) {
+    if (!cleanId || !MODULE_ID_RE.test(cleanId)) {
       throw makeAccessError('id module không hợp lệ', 'INVALID_MODULE_ID', 400);
     }
-    const modDir = assertInsideCustomModulesDir(this.customModulesDir, cleanId);
+    let modDir;
+    try {
+      modDir = assertInsideCustomModulesDir(this.customModulesDir, cleanId);
+    } catch (err) {
+      throw makeAccessError('id module không hợp lệ', 'INVALID_MODULE_ID', 400);
+    }
     if (!fs.existsSync(modDir)) {
       throw makeAccessError(`Không tìm thấy module ${cleanId}`, 'MODULE_NOT_FOUND', 404);
     }
