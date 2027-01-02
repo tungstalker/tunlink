@@ -87,3 +87,23 @@ test('resolvePreferredBrainLead gracefully handles null/malformed roster and bra
   assert.equal(typeof res.reason, 'string');
   assert.equal(res.isBrain, false);
 });
+
+test('classifyChatIntent handles extreme input edge cases and special modes safely', () => {
+  const res1 = classifyChatIntent(null, { mode: 'invalid_mode_xyz' });
+  assert.equal(res1.kind, 'direct_chat');
+  assert.equal(typeof res1.shouldSkipPlanner, 'boolean');
+
+  const res2 = classifyChatIntent('fix bug in src/core.mjs', { mode: 'direct' });
+  assert.equal(res2.kind, 'direct_chat');
+  assert.equal(res2.shouldSkipPlanner, true);
+});
+
+test('resolvePreferredBrainLead gracefully handles null/malformed roster and brain objects', () => {
+  const res = resolvePreferredBrainLead({
+    orchestratorBrain: { node_id: 'non-existent', model: 'llama3' },
+    roster: [null, { nodeId: 'node-1', online: false }]
+  });
+  assert.equal(res.leadAi, null);
+  assert.equal(typeof res.reason, 'string');
+  assert.equal(res.isBrain, false);
+});

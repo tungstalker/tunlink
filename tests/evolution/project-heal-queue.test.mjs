@@ -226,3 +226,19 @@ test('ProjectHealQueue should handle pause and resume', () => {
   assert.strictEqual(status.paused, true);
   assert.strictEqual(status.running, false);
 });
+
+test('ProjectHealQueue handles empty and invalid inputs gracefully', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'heal-queue-empty-'));
+  try {
+    const hq = new ProjectHealQueue({ dataDir: tmpDir });
+    const res = hq.enqueueIssues('', []);
+    assert.equal(res.ok, false);
+    assert.equal(res.error, 'PROJECT_PATH_MISSING');
+
+    const status = hq.getQueueStatus({ projectPath: '' });
+    assert.equal(status.ok, true);
+    assert.equal(status.items.length, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

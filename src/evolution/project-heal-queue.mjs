@@ -89,7 +89,9 @@ export class ProjectHealQueue {
   }
 
   enqueueIssues(projectPath, issues = [], { maxRetries = DEFAULT_MAX_RETRIES } = {}) {
-    const rootAbs = path.resolve(String(projectPath || ''));
+    const rawPath = String(projectPath || '').trim();
+    if (!rawPath) return { ok: false, error: 'PROJECT_PATH_MISSING', projectPath: '', added: 0, counts: computeCounts([]), queue: [], handled: false };
+    const rootAbs = path.resolve(rawPath);
     if (!rootAbs || !fs.existsSync(rootAbs)) return { ok: false, error: 'PROJECT_PATH_MISSING', projectPath: rootAbs, added: 0, counts: computeCounts([]), queue: [] };
     const proj = this._ensureProject(rootAbs);
     const seen = new Set(proj.items.map((it) => String(it?.fingerprint || '')).filter(Boolean));

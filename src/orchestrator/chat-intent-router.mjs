@@ -116,7 +116,10 @@ function resolveEngineForNodeModel(node, requestedEngine = '', requestedModel = 
   return null;
 }
 
-export function classifyChatIntent(text, { mode = 'auto', hasAttachments = false, projectId = '', roster = [] } = {}) {
+export function classifyChatIntent(text, options = {}) {
+  const opts = (options && typeof options === 'object') ? options : {};
+  const mode = opts.mode !== undefined ? opts.mode : 'auto';
+  const roster = Array.isArray(opts.roster) ? opts.roster : [];
   if (text === null || text === undefined) {
     return {
       kind: 'direct_chat',
@@ -192,13 +195,13 @@ export function classifyChatIntent(text, { mode = 'auto', hasAttachments = false
   };
 }
 
-export function resolvePreferredBrainLead({
-  orchestratorBrain = null,
-  roster = [],
-  explicitPin = false,
-  preferredLead = null,
-  needsVision = false
-} = {}) {
+export function resolvePreferredBrainLead(config = {}) {
+  const cfg = (config && typeof config === 'object') ? config : {};
+  const orchestratorBrain = cfg.orchestratorBrain || null;
+  const roster = Array.isArray(cfg.roster) ? cfg.roster : [];
+  const explicitPin = !!cfg.explicitPin;
+  const preferredLead = cfg.preferredLead || null;
+  const needsVision = !!cfg.needsVision;
   if (explicitPin) {
     return { leadAi: null, reason: 'explicit-manual-pin', isBrain: false };
   }
@@ -285,12 +288,12 @@ function listNodeModelsSummary(node) {
   return uniq.slice(0, 3).join(', ');
 }
 
-export function formatLiveSwarmStatusReply({
-  roster = [],
-  matrixSnapshot = null,
-  activeJobs = [],
-  orchestratorBrain = null
-} = {}) {
+export function formatLiveSwarmStatusReply(snapshot = {}) {
+  const snap = (snapshot && typeof snapshot === 'object') ? snapshot : {};
+  const roster = Array.isArray(snap.roster) ? snap.roster : [];
+  const matrixSnapshot = snap.matrixSnapshot || null;
+  const activeJobs = Array.isArray(snap.activeJobs) ? snap.activeJobs : [];
+  const orchestratorBrain = snap.orchestratorBrain || null;
   const list = Array.isArray(roster) ? roster.filter(Boolean) : [];
   const online = list.filter((n) => n.online !== false);
   const activeFlows = Array.isArray(matrixSnapshot?.activeFlows) ? matrixSnapshot.activeFlows : [];

@@ -456,3 +456,38 @@ test('autoReleaseMergedProject pushes to the provided baseBranch and records com
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('autoReleaseMergedProject handles non-semver or empty version formats gracefully', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-auto-rel-'));
+  try {
+    fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ version: '1.2.3-beta.1+build' }));
+    const scriptsDir = path.join(tmpDir, 'scripts');
+    fs.mkdirSync(scriptsDir);
+    fs.writeFileSync(path.join(scriptsDir, 'bump-version.mjs'), 'console.log("bump");');
+
+    const mockExec = (cwd, cmd, args) => {
+      if (cmd === 'git' && args[0] === 'rev-parse') return 'abc1234';
+      if (cmd === 'node' && args[0] === 'scripts/bump-version.mjs') {
+        fs.writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({ version: '' }));
+        return '';
+      }
+      if (cmd === 'git' && args[0] === 'status') return 'package.json';
+      return '';
+    };
+
+    const mockVerify = async () => ({ ok: true, checks: [] });
+
+    const res = await autoReleaseMergedProject({
+      projectPath: tmpDir,
+      pushRemote: '',
+      execFn: mockExec,
+      runVerifyFn: mockVerify
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.released, true);
+    assert.equal(res.version, '');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
