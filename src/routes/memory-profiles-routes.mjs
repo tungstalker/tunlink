@@ -79,6 +79,10 @@ export async function handleMemoryProfilesRoutes(req, res, ctx = {}) {
     return true;
   }
   if (req.method === 'GET' && pathname === '/api/memory/search') {
+    if (!url || !url.searchParams) {
+      sendJson(res, 400, { ok: false, error: 'Invalid search request parameters' });
+      return true;
+    }
     const q = String(url.searchParams.get('q') || '').slice(0, 1000);
     const topK = Math.max(1, Math.min(100, Number(url.searchParams.get('topK') || 3)) );
     const projectKey = String(url.searchParams.get('projectKey') || '').slice(0, 256);
@@ -93,7 +97,17 @@ export async function handleMemoryProfilesRoutes(req, res, ctx = {}) {
     return true;
   }
   if (req.method === 'POST' && pathname === '/api/memory/add') {
-    const body = await readJsonBody(req);
+    let body;
+    try {
+      body = await readJsonBody(req);
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: err.message || 'Invalid JSON body' });
+      return true;
+    }
+    if (!body || typeof body !== 'object') {
+      sendJson(res, 400, { ok: false, error: 'Request body must be a valid JSON object' });
+      return true;
+    }
     try {
       const item = await localMemory.addMemory(body);
       sendJson(res, 200, { ok: true, item, state: localMemory.getPublicState() });

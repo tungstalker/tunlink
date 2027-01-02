@@ -126,3 +126,28 @@ test('handleMemoryProfilesRoutes handles GET /api/memory/state safely', async ()
   assert.equal(statusCode, 200);
   assert.equal(payload.status, 'ok');
 });
+
+test('memory profiles routes defensive input validation', async () => {
+  const { handleMemoryProfilesRoutes } = await import('../../src/routes/memory-profiles-routes.mjs');
+  let status = 0;
+  let payload = null;
+  const res = {
+    headersSent: false,
+    writeHead: (s) => { status = s; },
+    end: (str) => { try { payload = JSON.parse(str); } catch { payload = str; } }
+  };
+  const req = { method: 'GET', headers: {} };
+  const ctx = {
+    phase: 'auth',
+    pathname: '/api/memory/search',
+    url: { searchParams: null },
+    sendJson: (r, s, p) => {
+      status = s;
+      payload = p;
+    }
+  };
+  const handled = await handleMemoryProfilesRoutes(req, res, ctx);
+  assert.strictEqual(handled, true);
+  assert.strictEqual(status, 400);
+  assert.strictEqual(payload.ok, false);
+});

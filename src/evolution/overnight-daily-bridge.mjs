@@ -27,6 +27,7 @@ const HARD_BLOCK_STATES = new Set(['GAMING', 'HEAVY_GPU']);
 const MAX_STORED_REPORTS = 20;
 
 function parseHHMM(raw) {
+  if (raw === null || raw === undefined) return null;
   const m = String(raw || '').trim().match(/^(\d{1,2}):(\d{2})$/);
   if (!m) return null;
   const h = Number(m[1]), min = Number(m[2]);
@@ -47,7 +48,7 @@ export function formatLocalDateKey(now = new Date()) {
 
 export function normalizeOvernightDailyConfig(raw = {}) {
   const base = DEFAULT_OVERNIGHT_DAILY_CONFIG;
-  const src = raw && typeof raw === 'object' ? raw : {};
+  const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
   const rawSched = src.schedule && typeof src.schedule === 'object' ? src.schedule : {};
   const rawDays = Array.isArray(rawSched.days_of_week) ? rawSched.days_of_week : base.schedule.days_of_week;
   const days = [...new Set(rawDays.map(Number).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))].sort((a, b) => a - b);
@@ -88,14 +89,13 @@ export function isWithinOvernightSchedule(schedule = DEFAULT_OVERNIGHT_DAILY_CON
   return false;
 }
 
-export function evaluateOvernightRunGate({
-  config = DEFAULT_OVERNIGHT_DAILY_CONFIG,
-  now = new Date(),
-  hostState = 'IDLE',
-  activeRequests = 0,
-  force = false
-} = {}) {
-  const cfg = normalizeOvernightDailyConfig(config);
+export function evaluateOvernightRunGate(options = {}) {
+  const safeOpts = (options && typeof options === 'object') ? options : {};
+  const cfg = normalizeOvernightDailyConfig(safeOpts.config);
+  const now = safeOpts.now ?? new Date();
+  const hostState = safeOpts.hostState ?? 'IDLE';
+  const activeRequests = safeOpts.activeRequests ?? 0;
+  const force = Boolean(safeOpts.force);
   const state = String(hostState || 'IDLE').toUpperCase();
   if (HARD_BLOCK_STATES.has(state)) {
     return { allowed: false, reason: `host_state_blocked:${state}`, hostState: state };

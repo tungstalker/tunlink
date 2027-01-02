@@ -240,3 +240,52 @@ test('overnight-daily-bridge: report history cap at MAX_STORED_REPORTS (20)', ()
   const state = ctrl.getState();
   assert.equal(state.reports.length, 20);
 });
+
+test('overnight-daily-bridge constants & defaults check', () => {
+  assert.equal(OVERNIGHT_DAILY_TASK_ID, 'dt-overnight-evolver');
+  assert.ok(Array.isArray(VALID_RUN_CONDITIONS));
+  assert.ok(DEFAULT_OVERNIGHT_DAILY_CONFIG.schedule);
+});
+
+test('normalizeOvernightDailyConfig handles null, empty and malformed inputs safely', () => {
+  const normNull = normalizeOvernightDailyConfig(null);
+  assert.equal(normNull.enabled, false);
+  assert.deepEqual(normNull.schedule.days_of_week, [0, 1, 2, 3, 4, 5, 6]);
+
+  const normInvalid = normalizeOvernightDailyConfig({ enabled: 'yes', schedule: { start_time: '25:99', end_time: 'invalid' } });
+  assert.equal(normInvalid.enabled, false);
+  assert.equal(normInvalid.schedule.start_time, '01:00');
+});
+
+test('evaluateOvernightRunGate handles null/invalid options gracefully', () => {
+  const res = evaluateOvernightRunGate(null);
+  assert.equal(res.allowed, false);
+  assert.equal(res.reason, 'disabled');
+
+  const blocked = evaluateOvernightRunGate({ hostState: 'GAMING', force: true });
+  assert.equal(blocked.allowed, false);
+  assert.match(blocked.reason, /host_state_blocked/);
+});
+
+test('OvernightDailyController initialization and basic actions', async () => {
+  const controller = new OvernightDailyController({
+    getOvernightEvolver: () => ({
+      runCycle: async () => ({ ok: true, cycle: { id: 'c-1', testResult: { pass: 5, total: 5 } } }),
+      buildMorningReport: () => ({ summary: { passedCycles: 1, totalCycles: 1, proposalsGenerated: 0 }, markdown: 'OK' })
+    }),
+    getHostState: () => 'IDLE',
+    getActiveRequests: () => 0
+  });
+
+  const state = controller.getState();
+  assert.ok(state.config);
+  assert.deepEqual(state.reports, []);
+
+  const updateRes = controller.updateConfig({ enabled: true });
+  assert.equal(updateRes.ok, true);
+  assert.equal(controller.isOwnerDevModeEnabled(), false);
+
+  const runRes = await controller.runNow({ force: true, reason: 'test_run' });
+  assert.equal(runRes.ok, true);
+  assert.equal(runRes.cycle.id, 'c-1');
+});

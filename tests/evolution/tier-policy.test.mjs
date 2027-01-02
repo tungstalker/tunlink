@@ -86,3 +86,13 @@ test('tier-policy robust handling of non-string inputs', () => {
   assert.equal(res2.tier, 3);
   assert.equal(res2.category, 'empty');
 });
+
+test('tier-policy defensive checks for edge cases', () => {
+  assert.strictEqual(normalizeRepoPath({}), '');
+  assert.strictEqual(normalizeRepoPath(['path']), '');
+  assert.strictEqual(isDomainModulePath(null), false);
+  assert.strictEqual(isDomainModulePath(123), false);
+  const result = classifyFileTier(null);
+  assert.strictEqual(result.tier, 3);
+  assert.strictEqual(result.category, 'empty');
+});
