@@ -343,15 +343,22 @@ export async function callOpenAiEngineChat({
  * Only retries on retryable errors (5xx, 429, 408, network errors).
  * Non-retryable 4xx errors (except 408/429) are returned immediately.
  */
-const CIRCUIT_BREAKER = { failures: 0, lastFailure: 0, openUntil: 0 };
+const CIRCUIT_BREAKERS = new Map();
+
+function getCircuitBreakerKey(chatOpts = {}) {
+  const raw = String(chatOpts.baseUrl || chatOpts.url || '').trim().toLowerCase().replace(/\/+$/, '');
+  return raw || 'default';
+}
 
 export async function callOpenAiEngineChatWithRetry({
   maxRetries = 2,
   retryDelayMs = 1000,
   ...chatOpts
 } = {}) {
+  const cbKey = getCircuitBreakerKey(chatOpts);
   const now = Date.now();
-  if (CIRCUIT_BREAKER.openUntil > now) {
+  const cb = CIRCUIT_BREAKERS.get(cbKey) || { failures: 0, lastFailure: 0, openUntil: 0 };
+  if (cb.openUntil > now) {
     return { ok: false, code: 'CIRCUIT_OPEN', retryable: false, message: 'Circuit breaker active' };
   }
 
@@ -359,21 +366,22 @@ export async function callOpenAiEngineChatWithRetry({
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     lastResult = await callOpenAiEngineChat(chatOpts);
     if (lastResult.ok) {
-      CIRCUIT_BREAKER.failures = 0;
+      CIRCUIT_BREAKERS.delete(cbKey);
       return lastResult;
     }
     if (!lastResult.retryable) return lastResult;
-
-    CIRCUIT_BREAKER.failures++;
-    CIRCUIT_BREAKER.lastFailure = now;
-    if (CIRCUIT_BREAKER.failures >= 5) {
-      CIRCUIT_BREAKER.openUntil = now + 30000;
-    }
 
     if (attempt < maxRetries) {
       await new Promise((r) => setTimeout(r, retryDelayMs * Math.pow(2, attempt)));
     }
   }
+
+  const nextFailures = cb.failures + 1;
+  CIRCUIT_BREAKERS.set(cbKey, {
+    failures: nextFailures,
+    lastFailure: Date.now(),
+    openUntil: nextFailures >= 5 ? Date.now() + 30000 : 0
+  });
   return lastResult;
 }
 

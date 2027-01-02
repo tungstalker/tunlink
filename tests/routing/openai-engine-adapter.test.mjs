@@ -315,3 +315,55 @@ test('callOpenAiEngineChat handles empty reply with length limit and double retr
   assert.equal(res.code, 'EMPTY_LENGTH_TRUNCATION');
   assert.equal(res.retryable, false);
 });
+
+test('callOpenAiEngineChatWithRetry isolates circuit breaker per endpoint and counts exhausted calls only', async () => {
+  const downFetch = async () => ({ ok: false, status: 503, text: async () => 'service unavailable' });
+  const okFetch = async () => ({
+    ok: true,
+    text: async () => JSON.stringify({ choices: [{ message: { content: 'healthy reply' } }] })
+  });
+
+  // 4 exhausted calls with maxRetries: 1 (8 attempts total) should NOT yet open the breaker (threshold = 5 exhausted calls)
+  for (let i = 0; i < 4; i++) {
+    const r = await callOpenAiEngineChatWithRetry({
+      baseUrl: 'http://192.168.1.201:8000',
+      model: 'm1',
+      prompt: 'ping',
+      maxRetries: 1,
+      retryDelayMs: 1,
+      fetchFn: downFetch
+    });
+    assert.equal(r.ok, false);
+    assert.notEqual(r.code, 'CIRCUIT_OPEN');
+  }
+
+  // 5th exhausted call opens breaker for 192.168.1.201:8000 only
+  const r5 = await callOpenAiEngineChatWithRetry({
+    baseUrl: 'http://192.168.1.201:8000',
+    model: 'm1',
+    prompt: 'ping',
+    maxRetries: 0,
+    retryDelayMs: 1,
+    fetchFn: downFetch
+  });
+  assert.equal(r5.ok, false);
+  const r6 = await callOpenAiEngineChatWithRetry({
+    baseUrl: 'http://192.168.1.201:8000',
+    model: 'm1',
+    prompt: 'ping',
+    maxRetries: 0,
+    fetchFn: okFetch
+  });
+  assert.equal(r6.code, 'CIRCUIT_OPEN');
+
+  // Healthy peer endpoint 192.168.1.202:8000 must remain completely unaffected
+  const other = await callOpenAiEngineChatWithRetry({
+    baseUrl: 'http://192.168.1.202:8000',
+    model: 'm2',
+    prompt: 'ping',
+    maxRetries: 0,
+    fetchFn: okFetch
+  });
+  assert.equal(other.ok, true);
+  assert.equal(other.reply, 'healthy reply');
+});
