@@ -149,6 +149,7 @@ export function runSmokeAndTargetedTests({
 }
 
 export function runEvolutionAutoGate(options = {}) {
+  const opts = (options && typeof options === 'object') ? options : {};
   const {
     worktreeDir = process.cwd(),
     changedFiles = [],
@@ -156,7 +157,7 @@ export function runEvolutionAutoGate(options = {}) {
     testFiles = [],
     maxLoc = DOMAIN_MAX_LOC,
     requireBoundaryScript = false
-  } = (options && typeof options === 'object') ? options : {};
+  } = opts;
   const safeChangedFiles = Array.isArray(changedFiles) ? changedFiles : [];
   const policy = evaluateChangedFilesPolicy(safeChangedFiles, { actor });
 

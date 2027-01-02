@@ -138,3 +138,17 @@ test('createTier1SwarmCaller - handles ask ok=false response cleanly', async () 
     await caller('hello');
   }, /Model busy/);
 });
+
+test('planCapabilityProvision - handles missing capability object structure', async () => {
+  let calledPrompt = '';
+  const mockCaller = async (prompt) => {
+    calledPrompt = prompt;
+    return '{"action":"route_cloud_api","target_node_id":null,"target_slot_id":null,"engine":"cloud-api","model_id":"cloud-default","estimated_vram_gb":0,"estimated_disk_gb":0,"evict_models":[],"reasoning":"cloud fallback"}';
+  };
+  const result = await planCapabilityProvision({ capability: 'custom-cap', name: 'custom-cap' }, [], {
+    callPlannerFn: mockCaller,
+    maxRetries: 0
+  });
+  assert.equal(result.ok, true);
+  assert.match(calledPrompt, /custom-cap/);
+});

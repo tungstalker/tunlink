@@ -161,3 +161,26 @@ test('auto-gate: runEvolutionAutoGate with unexpected input parameters', () => {
   assert.equal(typeof res.ok, 'boolean');
   assert.equal(typeof res.summary, 'string');
 });
+
+test('checkDomainFileSizeGuard handles invalid changedFiles input gracefully', () => {
+  const res = checkDomainFileSizeGuard({ changedFiles: null });
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.checked, []);
+  assert.deepEqual(res.violations, []);
+});
+
+test('runBoundariesStrictCheck executes safely without throwing on missing scripts', () => {
+  const res = runBoundariesStrictCheck({ worktreeDir: process.cwd(), requireScript: false });
+  assert.equal(typeof res.ok, 'boolean');
+});
+
+test('runSmokeAndTargetedTests handles empty test files', () => {
+  const res = runSmokeAndTargetedTests({ worktreeDir: process.cwd(), testFiles: [] });
+  assert.equal(typeof res.ok, 'boolean');
+});
+
+test('runEvolutionAutoGate handles null or invalid options safely', () => {
+  const res = runEvolutionAutoGate(null);
+  assert.equal(typeof res.ok, 'boolean');
+  assert.ok(res.checks);
+});

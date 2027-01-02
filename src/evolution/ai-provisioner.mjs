@@ -21,6 +21,9 @@ export const DEFAULT_TIER1_MODEL = 'mlx-community/Qwen4-35B-A3B-4bit';
 export const MAX_PROVISION_RETRIES = 1;
 
 export function buildProvisionPrompt(missingCapability, swarmFactSheets, { rejectionFeedback = '', quarantinedModels = [] } = {}) {
+  if (missingCapability == null) {
+    throw new Error('missingCapability cannot be null or undefined');
+  }
   const quarantinedBlock = Array.isArray(quarantinedModels) && quarantinedModels.length > 0
     ? `\nDO NOT SELECT THESE QUARANTINED MODELS: ${quarantinedModels.join(', ')}\n`
     : '';

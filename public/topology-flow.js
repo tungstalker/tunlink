@@ -1265,17 +1265,17 @@
 
   function syncThemeUi() {
     const meta = (typeof THEME_META !== 'undefined' && THEME_META && THEME_META.electric) ? THEME_META.electric : { btn: 'Theme', sparkBtn: 'Spark' };
-    const stage = document.getElementById('topo-stage');
+    const stage = (typeof document !== 'undefined' && document && typeof document.getElementById === 'function') ? document.getElementById('topo-stage') : null;
     if (stage) {
       stage.dataset.topoTheme = 'electric';
       stage.classList.toggle('is-tab-hidden', document.visibilityState !== 'visible');
     }
-    const themeBtn = document.getElementById('btn-topo-theme') || document.getElementById('topo-theme-btn') || document.getElementById('topology-theme-toggle');
+    const themeBtn = (typeof document !== 'undefined' && document && typeof document.getElementById === 'function') ? (document.getElementById('btn-topo-theme') || document.getElementById('topo-theme-btn') || document.getElementById('topology-theme-toggle')) : null;
     if (themeBtn) {
       themeBtn.textContent = meta.btn;
       themeBtn.setAttribute('data-theme-mode', 'electric');
     }
-    const sparkBtn = document.getElementById('btn-topo-spark') || document.getElementById('topo-spark-btn') || document.getElementById('topology-spark-toggle');
+    const sparkBtn = (typeof document !== 'undefined' && document && typeof document.getElementById === 'function') ? (document.getElementById('btn-topo-spark') || document.getElementById('topo-spark-btn') || document.getElementById('topology-spark-toggle')) : null;
     if (sparkBtn) sparkBtn.textContent = meta.sparkBtn;
   }
 
