@@ -351,3 +351,18 @@ test('ContributorReviewQueue: custom nowFn produces deterministic timestamps', (
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('ContributorReviewQueue: handles null and invalid submitProposal input gracefully', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunlink-queue-null-'));
+  try {
+    const queue = new ContributorReviewQueue({ dataDir: tmpDir });
+    assert.throws(() => {
+      queue.submitProposal(null);
+    }, /title không được để trống/);
+    assert.throws(() => {
+      queue.submitProposal(undefined);
+    }, /title không được để trống/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

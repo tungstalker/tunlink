@@ -122,13 +122,14 @@ export function probeRemGraphAvailability({
 
   const hasBinary = Boolean(binaryPath);
   const hasMcp = Boolean(mcpSource);
+  const isValidHop = hasBinary || hasMcp;
   const result = {
-    available: hasBinary || hasMcp,
+    available: isValidHop,
     hasBinary,
     hasMcp,
     binaryPath,
     mcpSource,
-    reason: (hasBinary || hasMcp) ? '' : 'REMGRAPH_NOT_INSTALLED'
+    reason: isValidHop ? '' : 'REMGRAPH_NOT_INSTALLED_OR_INVALID_MCP'
   };
   if (isDefaultCall) _remGraphProbeCache = { at: now, value: result };
   return result;
