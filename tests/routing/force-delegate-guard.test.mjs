@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluateForceDelegateGuard } from '../../src/routing/force-delegate-guard.mjs';
+import {
+  evaluateForceDelegateGuard,
+  countExecutedSubtasks,
+  detectSimulatedCommandReport,
+  guardZeroSubtaskReply
+} from '../../src/routing/force-delegate-guard.mjs';
 
 test('evaluateForceDelegateGuard handles well-formed delegation instructions', () => {
   const roster = [
@@ -32,12 +37,6 @@ test('evaluateForceDelegateGuard handles explanatory questions without forcing d
   assert.equal(res.allow, true);
   assert.equal(res.forceDelegate, false);
 });
-
-import {
-  countExecutedSubtasks,
-  detectSimulatedCommandReport,
-  guardZeroSubtaskReply
-} from '../../src/routing/force-delegate-guard.mjs';
 
 test('countExecutedSubtasks counts correctly with valid executed subtasks and command outputs', () => {
   const subtasks = [

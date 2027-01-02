@@ -257,3 +257,66 @@ test('callOpenAiEngineChat handles malformed JSON response gracefully', async ()
   assert.equal(res.reply, '');
   assert.equal(res.finishReason, '');
 });
+
+test('callOpenAiEngineChat handles 404 model not found and retries with live models', async () => {
+  let fetchCalls = 0;
+  const mockFetch = async (url) => {
+    fetchCalls++;
+    if (url.includes('/models')) {
+      return {
+        ok: true,
+        json: async () => ({ data: [{ id: 'fallback-model-x' }] })
+      };
+    }
+    if (fetchCalls === 1) {
+      return {
+        ok: false,
+        status: 404,
+        text: async () => 'model_not_found'
+      };
+    }
+    return {
+      ok: true,
+      text: async () => JSON.stringify({
+        model: 'fallback-model-x',
+        choices: [{ finish_reason: 'stop', message: { content: 'success after model fallback' } }],
+        usage: { completion_tokens: 12 }
+      })
+    };
+  };
+
+  const res = await callOpenAiEngineChat({
+    baseUrl: 'http://localhost:1234',
+    model: 'missing-model',
+    fetchFn: mockFetch
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.model, 'fallback-model-x');
+  assert.equal(res.reply, 'success after model fallback');
+});
+
+test('callOpenAiEngineChat handles empty reply with length limit and double retry with token escalation', async () => {
+  let calls = 0;
+  const mockFetch = async () => {
+    calls++;
+    return {
+      ok: true,
+      text: async () => JSON.stringify({
+        choices: [{ finish_reason: 'length', message: { content: '' } }],
+        usage: { completion_tokens: 100 }
+      })
+    };
+  };
+
+  const res = await callOpenAiEngineChat({
+    baseUrl: 'http://localhost:1234',
+    prompt: 'test length truncation',
+    think: true,
+    fetchFn: mockFetch
+  });
+
+  assert.equal(res.ok, false);
+  assert.equal(res.code, 'EMPTY_LENGTH_TRUNCATION');
+  assert.equal(res.retryable, false);
+});

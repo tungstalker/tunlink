@@ -210,3 +210,12 @@ test('SwarmContinuousOrchestrator should handle undefined or null state configur
 
   try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
 });
+
+test('SwarmContinuousOrchestrator handles edge cases with robust fallback and safe state updates', async () => {
+  const orchestrator = new SwarmContinuousOrchestrator();
+  const status = orchestrator.getStatus();
+  assert.equal(status.ok, true);
+  assert.equal(status.running, false);
+  const disc = await orchestrator._discoverWithDualBrains({ rootAbs: '', brains: null, cycleNum: 1, cfg: {} });
+  assert.equal(disc, 0);
+});

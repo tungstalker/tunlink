@@ -194,7 +194,7 @@ export class SwarmContinuousOrchestrator {
   }
 
   async _discoverWithDualBrains({ rootAbs, brains, cycleNum, cfg }) {
-    if (!this.callSwarmNodeFn || brains.length === 0) return 0;
+    if (!this.callSwarmNodeFn || !Array.isArray(brains) || brains.length === 0) return 0;
     const batch = selectDiscoveryBatch(rootAbs, this.state.auditedFileCursor, Math.max(4, brains.length * 3));
     if (batch.files.length === 0) return 0;
     this.state.auditedFileCursor = batch.nextCursor;
