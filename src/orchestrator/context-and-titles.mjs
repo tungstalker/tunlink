@@ -163,12 +163,14 @@ function clampAtWordBoundary(text, maxLen = 56) {
 }
 
 export function isGenericConversationTitle(title) {
-  const norm = String(title || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  if (title === null || title === undefined) return true;
+  const norm = String(title).replace(/\s+/g, ' ').trim().toLowerCase();
   return GENERIC_CONV_TITLES.has(norm);
 }
 
 export function isLowInfoTitle(title) {
-  const raw = String(title || '').replace(/\s+/g, ' ').trim();
+  if (title === null || title === undefined) return true;
+  const raw = String(title).replace(/\s+/g, ' ').trim();
   if (!raw || isGenericConversationTitle(raw)) return true;
   if (/^-\s*hoàn cảnh kích hoạt\s*:/i.test(raw)) return true;
   const stripped = raw

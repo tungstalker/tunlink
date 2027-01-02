@@ -100,3 +100,14 @@ test('context-and-titles edge cases: blank, multiline, oversized inputs and immu
   assert.ok(clamped.length <= 57);
   assert.ok(clamped.endsWith('…'));
 });
+
+test('context-and-titles defensive handling for null/undefined inputs', () => {
+  assert.strictEqual(isGenericConversationTitle(null), true);
+  assert.strictEqual(isGenericConversationTitle(undefined), true);
+  assert.strictEqual(isLowInfoTitle(null), true);
+  assert.strictEqual(isLowInfoTitle(undefined), true);
+  assert.strictEqual(buildCleanHeuristicTitle(null), '');
+  assert.strictEqual(buildCleanHeuristicTitle(undefined), '');
+  assert.strictEqual(sanitizeGeneratedTitle(null), '');
+  assert.strictEqual(sanitizeGeneratedTitle(undefined), '');
+});

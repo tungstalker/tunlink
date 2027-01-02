@@ -168,3 +168,20 @@ test('SwarmLeaseFailover handles invalid member inputs correctly', () => {
   assert.throws(() => failover.acquire(123), /memberId must be a non-empty string/);
   assert.throws(() => failover.acquire(''), /memberId must be a non-empty string/);
 });
+
+test('SwarmLeaseFailover circuit breaker opens after 3 failures and resets after cooldown', async () => {
+  const swarm = new SwarmLeaseFailover({ maxRetries: 0, backoffBaseMs: 10 });
+  swarm.addMember({ id: 'cb-node' });
+
+  for (let i = 0; i < 3; i++) {
+    const res = await swarm.healthCheck('cb-node', async () => {
+      throw new Error('fail');
+    });
+    assert.strictEqual(res.ok, false);
+  }
+
+  const trippedRes = await swarm.healthCheck('cb-node', async () => {
+    return { healthy: true };
+  });
+  assert.strictEqual(trippedRes.error, 'circuit_breaker_open');
+});

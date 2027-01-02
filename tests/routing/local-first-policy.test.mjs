@@ -367,3 +367,11 @@ test('getM6Status returns correct counters and names', () => {
   assert.strictEqual(status.availableM6, 1);
   assert.deepStrictEqual(status.names, ['Quangs-Mac-Mini.local']);
 });
+
+test('local-first-policy handles empty and malformed options safely', () => {
+  const result = resolveLocalFirstWorker('llm', [], 0, null);
+  assert.strictEqual(result.strategy, 'fallback');
+  assert.strictEqual(result.engine, 'external-api');
+  const emptyRes = resolveLocalFirstWorker({});
+  assert.strictEqual(emptyRes.strategy, 'fallback');
+});

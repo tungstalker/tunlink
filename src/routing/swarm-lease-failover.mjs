@@ -157,19 +157,42 @@ export class SwarmLeaseFailover {
     return lease;
   }
 
+  #circuitBreakers = new Map();
+
   async healthCheck(memberId, probe) {
+    const now = Date.now();
+    let cb = this.#circuitBreakers.get(memberId) || { failures: 0, openUntil: 0 };
+    if (cb.openUntil > now) {
+      return { ok: false, memberId, error: 'circuit_breaker_open' };
+    }
+
     let lastError = null;
     for (let attempt = 0; attempt <= this.#maxRetries; attempt++) {
       try {
-        if (attempt > 0) await this.#sleep(this.#backoffBase * Math.pow(2, attempt - 1));
+        if (attempt > 0) {
+          const jitter = Math.random() * 200;
+          const backoff = Math.min(8000, this.#backoffBase * Math.pow(2, attempt - 1)) + jitter;
+          await this.#sleep(backoff);
+        }
+        if (typeof probe !== 'function') {
+          throw new Error('probe must be a function');
+        }
         const result = await probe(memberId);
         const member = this.#members.find((m) => m.id === memberId);
         if (member) member.healthy = result?.healthy !== false;
+        this.#circuitBreakers.set(memberId, { failures: 0, openUntil: 0 });
         return { ok: result?.healthy !== false, memberId, attempt };
       } catch (err) {
         lastError = err;
       }
     }
+
+    cb.failures += 1;
+    if (cb.failures >= 3) {
+      cb.openUntil = Date.now() + 30_000;
+    }
+    this.#circuitBreakers.set(memberId, cb);
+
     const member = this.#members.find((m) => m.id === memberId);
     if (member) member.healthy = false;
     return { ok: false, memberId, error: lastError?.message ?? 'probe_failed' };
