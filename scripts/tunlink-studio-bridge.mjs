@@ -190,6 +190,34 @@ async function main() {
     };
   };
 
+  const circuitBreaker = { open: false, lastFail: 0, threshold: 3, failures: 0 };
+  const fetchWithRetry = async (url, options, retries = 3) => {
+    if (circuitBreaker.open) {
+      if (Date.now() - circuitBreaker.lastFail > 30000) circuitBreaker.open = false;
+      else throw new Error('ERR_CIRCUIT_OPEN');
+    }
+    for (let i = 0; i < retries; i++) {
+      try {
+        const res = await fetch(url, { ...options, signal: AbortSignal.timeout(5000) });
+        if (res.ok || res.status < 500) {
+          circuitBreaker.failures = 0;
+          return res;
+        }
+        throw new Error(`HTTP ${res.status}`);
+      } catch (e) {
+        if (i === retries - 1) {
+          circuitBreaker.failures++;
+          if (circuitBreaker.failures >= circuitBreaker.threshold) {
+            circuitBreaker.open = true;
+            circuitBreaker.lastFail = Date.now();
+          }
+          throw e;
+        }
+        await new Promise(r => setTimeout(r, 500 * Math.pow(2, i)));
+      }
+    }
+  };
+
   const triggerHeal = async (signal) => {
     if (signal.errorRate === 0) return;
     const key = `${signal.source}:${signal.code}`;
@@ -197,7 +225,7 @@ async function main() {
     if (now - (lastHealEmitted.get(key) || 0) < HEAL_COOLDOWN) return;
     lastHealEmitted.set(key, now);
     try {
-      await fetch(`${cfg.hub}${basePrefix}/heal`, {
+      await fetchWithRetry(`${cfg.hub}${basePrefix}/heal`, {
         method: 'POST', headers, body: JSON.stringify({ signal, bridgeId: cfg.id }),
         signal: AbortSignal.timeout(3000)
       });

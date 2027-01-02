@@ -93,3 +93,11 @@ test('auditProjectAsync handles changedFiles and syntax errors correctly', async
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('computeIssueFingerprint handles empty, null, and malformed issue objects safely', () => {
+  assert.equal(typeof computeIssueFingerprint(null), 'string');
+  assert.equal(computeIssueFingerprint(null).length, 16);
+  assert.equal(typeof computeIssueFingerprint(undefined), 'string');
+  assert.equal(typeof computeIssueFingerprint({}), 'string');
+  assert.equal(typeof computeIssueFingerprint({ category: null, file: undefined, message: 123 }), 'string');
+});

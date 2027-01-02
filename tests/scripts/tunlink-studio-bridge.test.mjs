@@ -67,3 +67,23 @@ test('computeMetricsSummary handles empty signals', () => {
   assert.strictEqual(m.p50, 0);
   assert.strictEqual(m.errorRate, 0);
 });
+
+test('normalizeSignal handles transient network errors and fallback codes', () => {
+  const sig = normalizeSignal({ ok: false, code: 'ERR_TIMEOUT', duration: 1230 });
+  assert.strictEqual(sig.code, 'ERR_TIMEOUT');
+  assert.strictEqual(sig.latencyMs, 1230);
+  assert.strictEqual(sig.errorRate, 1);
+
+  const sigFallback = normalizeSignal({ ok: false });
+  assert.strictEqual(sigFallback.code, 'ERR_GENERIC');
+  assert.strictEqual(sigFallback.errorRate, 1);
+});
+
+test('computeMetricsSummary handles single signal correctly', () => {
+  const signals = [{ latencyMs: 75, errorRate: 0, code: 'OK' }];
+  const summary = computeMetricsSummary(signals);
+  assert.strictEqual(summary.count, 1);
+  assert.strictEqual(summary.p50, 75);
+  assert.strictEqual(summary.p95, 75);
+  assert.strictEqual(summary.errorRate, 0);
+});

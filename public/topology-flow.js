@@ -1280,7 +1280,7 @@
   }
 
   function setStageHeight(px, persist = false) {
-    const stage = document.getElementById('topo-stage');
+    const stage = (typeof document !== 'undefined' && document && typeof document.getElementById === 'function') ? document.getElementById('topo-stage') : null;
     if (!stage) return;
     const clamped = Math.round(Math.max(MIN_STAGE_H, Math.min(MAX_STAGE_H, Number(px) || DEFAULT_STAGE_H)));
     stage.style.height = `${clamped}px`;
@@ -1294,6 +1294,7 @@
 
   function applySavedStageHeight() {
     try {
+      if (typeof localStorage === 'undefined' || !localStorage || typeof localStorage.getItem !== 'function') return;
       const saved = Number(localStorage.getItem(STORAGE_HEIGHT_KEY) || 0);
       if (Number.isFinite(saved) && saved >= MIN_STAGE_H && saved <= MAX_STAGE_H) {
         setStageHeight(saved, false);
@@ -1302,8 +1303,8 @@
   }
 
   function bindResizeHandle() {
-    const handle = document.getElementById('topo-resize-handle');
-    const stage = document.getElementById('topo-stage');
+    const handle = (typeof document !== 'undefined' && document && typeof document.getElementById === 'function') ? document.getElementById('topo-resize-handle') : null;
+    const stage = (typeof document !== 'undefined' && document && typeof document.getElementById === 'function') ? document.getElementById('topo-stage') : null;
     if (!handle || !stage) return;
     let resizing = null;
 

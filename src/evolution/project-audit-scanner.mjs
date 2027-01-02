@@ -52,11 +52,12 @@ function sortIssues(issues) {
   return issues.sort((a, b) => (PRIO_RANK[a.priority] ?? 9) - (PRIO_RANK[b.priority] ?? 9) || String(a.file).localeCompare(String(b.file)) || (a.line - b.line));
 }
 
-export function computeIssueFingerprint(issue = {}) {
-  const category = String(issue.category || 'unknown').trim().toLowerCase();
-  const file = toPosix(String(issue.file || '').trim());
-  const symbol = String(issue.symbol || '').trim();
-  const normalizedMsg = String(issue.message || '').replace(/:\d+\b/g, '').replace(/\s+/g, ' ').trim().slice(0, 140);
+export function computeIssueFingerprint(issue) {
+  const safeIssue = issue && typeof issue === 'object' ? issue : {};
+  const category = String(safeIssue.category || 'unknown').trim().toLowerCase();
+  const file = toPosix(String(safeIssue.file || '').trim());
+  const symbol = String(safeIssue.symbol || '').trim();
+  const normalizedMsg = String(safeIssue.message || '').replace(/\d+\b/g, '').replace(/\s+/g, ' ').trim().slice(0, 140);
   return crypto.createHash('sha1').update(`${category}|${file}|${symbol}|${normalizedMsg}`).digest('hex').slice(0, 16);
 }
 
