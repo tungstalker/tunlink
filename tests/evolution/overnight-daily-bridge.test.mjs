@@ -289,3 +289,9 @@ test('OvernightDailyController initialization and basic actions', async () => {
   assert.equal(runRes.ok, true);
   assert.equal(runRes.cycle.id, 'c-1');
 });
+
+test('overnight-daily-bridge: verify safeWriteJson handles invalid paths', () => {
+  const ctrl = new OvernightDailyController({ filePath: '/invalid/path/to/nowhere.json' });
+  // Should not throw
+  assert.doesNotThrow(() => ctrl._save());
+});

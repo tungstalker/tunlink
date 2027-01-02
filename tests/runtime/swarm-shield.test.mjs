@@ -30,3 +30,15 @@ test('checkLoopBreaker handles null taskId', () => {
 test('redactSecrets handles null', () => {
   assert.equal(redactSecrets(null), '');
 });
+
+test('validateServiceBind handles invalid inputs gracefully', () => {
+  const result = validateServiceBind('', null, 'test-svc', { audit: false });
+  assert.strictEqual(result.allowed, false);
+  assert.strictEqual(result.code, 'INVALID_BIND_HOST');
+});
+
+test('validateServiceBind handles invalid port range', () => {
+  const result = validateServiceBind('127.0.0.1', 99999, 'test-svc', { audit: false });
+  assert.strictEqual(result.allowed, false);
+  assert.strictEqual(result.code, 'INVALID_PORT');
+});

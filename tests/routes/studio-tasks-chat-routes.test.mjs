@@ -43,3 +43,45 @@ test('studio-tasks-chat-routes handles chat state GET successfully', async () =>
   assert.strictEqual(responseBody.projectId, 'p1');
   assert.strictEqual(responseBody.productId, 'video');
 });
+
+test('studio-tasks-chat-routes handles POST /api/studio/chat/append with valid input', async () => {
+  let responseStatus = 0;
+  let responseBody = null;
+  const req = { method: 'POST', url: new URL('http://localhost/api/studio/chat/append') };
+  const res = { writeHead: () => res, end: (d) => { responseBody = JSON.parse(d); } };
+  const ctx = {
+    pathname: '/api/studio/chat/append',
+    phase: 'auth',
+    readJsonBody: async () => ({ conversationId: 'c1', userMessage: 'Hello' }),
+    sendJson: (r, status, data) => { responseStatus = status; responseBody = data; },
+    studioChat: {
+      ensureConversation: () => ({ id: 'c1' }),
+      appendMessage: (id, msg) => ({ id: 'm1', ...msg }),
+      getConversation: (id) => ({ id, messages: [{ id: 'm1', content: 'Hello' }] })
+    }
+  };
+  const handled = await handleStudioTasksChatRoutes(req, res, ctx);
+  assert.strictEqual(handled, true);
+  assert.strictEqual(responseStatus, 200);
+  assert.strictEqual(responseBody.ok, true);
+  assert.strictEqual(responseBody.userMessage.content, 'Hello');
+});
+
+test('studio-tasks-chat-routes handles POST /api/studio/tasks/start validation error', async () => {
+  let responseStatus = 0;
+  let responseBody = null;
+  const req = { method: 'POST', url: new URL('http://localhost/api/studio/tasks/start') };
+  const res = { writeHead: () => res, end: (d) => { responseBody = JSON.parse(d); } };
+  const ctx = {
+    pathname: '/api/studio/tasks/start',
+    phase: 'auth',
+    readJsonBody: async () => ({}),
+    sendJson: (r, status, data) => { responseStatus = status; responseBody = data; }
+  };
+  globalThis.__tunlinkStudioTasks = { listTasks: () => [] };
+  const handled = await handleStudioTasksChatRoutes(req, res, ctx);
+  assert.strictEqual(handled, true);
+  assert.strictEqual(responseStatus, 400);
+  assert.strictEqual(responseBody.ok, false);
+  delete globalThis.__tunlinkStudioTasks;
+});
