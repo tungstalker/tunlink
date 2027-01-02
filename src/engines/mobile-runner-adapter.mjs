@@ -38,8 +38,9 @@ export function getMobileRunnerOsRole(platform = process.platform) {
 }
 
 export function parseAdbDevicesOutput(stdout = '') {
+  const safeStdout = stdout === null || stdout === undefined ? '' : String(stdout);
   const devices = [];
-  for (const rawLine of String(stdout || '').split(/\r?\n/)) {
+  for (const rawLine of safeStdout.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line || /^List of devices/i.test(line) || line.startsWith('*')) continue;
     const m = line.match(/^(\S+)\s+(device|offline|unauthorized|recovery|sideload|bootloader)(?:\s+(.*))?$/i);
@@ -55,7 +56,8 @@ export function parseAdbDevicesOutput(stdout = '') {
 }
 
 export function parseX86SimOutput(stdout = '') {
-  const text = String(stdout || '').trim();
+  const safeStdout = stdout === null || stdout === undefined ? '' : String(stdout);
+  const text = safeStdout.trim();
   if (!text) return [];
   if (text.startsWith('[') || text.startsWith('{')) {
     try {
@@ -100,7 +102,8 @@ function isPidAlive(pid) {
 }
 
 const isSafeScenarioArg = (raw) => {
-  const s = String(raw || '').trim();
+  if (raw === null || raw === undefined) return false;
+  const s = String(raw).trim();
   return Boolean(s && s.length <= 500 && !/[\0\r\n]/.test(s) && !s.split(/[\\/]/).includes('..'));
 };
 
