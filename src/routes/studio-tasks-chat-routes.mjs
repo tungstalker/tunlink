@@ -32,10 +32,20 @@ export async function handleStudioTasksChatRoutes(req, res, ctx = {}) {
   }
 
   const {
-    url, config = {}, sendJson, readJsonBody, studioChat, studioStorage,
+    url, config = {}, sendJson, readJsonBody, studioStorage,
     buildStudioSystemPrompt, buildTunLinkMcpCtx, swarmEscalation,
     unifiedWebAiBridge, geminiWebBridge
   } = ctx;
+  const studioChat = ctx.studioChat || {
+    listConversations: () => [],
+    getConversation: () => null,
+    ensureConversation: (opts) => ({ id: opts?.conversationId || 'default' }),
+    appendMessage: (id, msg) => ({ id: 'msg-' + Date.now(), ...msg }),
+    createConversation: (opts) => ({ id: 'conv-' + Date.now(), ...opts, messages: [] }),
+    deleteConversation: () => true,
+    clearConversation: () => null,
+    formatPromptWithHistory: (_, prompt) => prompt
+  };
 
   if (req.method === 'GET' && pathname === '/api/studio/chat/state') {
     const projectId = url.searchParams.get('projectId') || 'default';

@@ -148,15 +148,17 @@ export function runSmokeAndTargetedTests({
   };
 }
 
-export function runEvolutionAutoGate({
-  worktreeDir = process.cwd(),
-  changedFiles = [],
-  actor = 'local-ai',
-  testFiles = [],
-  maxLoc = DOMAIN_MAX_LOC,
-  requireBoundaryScript = false
-} = {}) {
-  const policy = evaluateChangedFilesPolicy(changedFiles, { actor });
+export function runEvolutionAutoGate(options = {}) {
+  const {
+    worktreeDir = process.cwd(),
+    changedFiles = [],
+    actor = 'local-ai',
+    testFiles = [],
+    maxLoc = DOMAIN_MAX_LOC,
+    requireBoundaryScript = false
+  } = (options && typeof options === 'object') ? options : {};
+  const safeChangedFiles = Array.isArray(changedFiles) ? changedFiles : [];
+  const policy = evaluateChangedFilesPolicy(safeChangedFiles, { actor });
 
   if (!policy.allowed || policy.decision === 'BLOCK_LAYER1') {
     return {

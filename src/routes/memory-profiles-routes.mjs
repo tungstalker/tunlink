@@ -21,7 +21,27 @@ export async function handleMemoryProfilesRoutes(req, res, ctx = {}) {
   if (!pathname.startsWith('/api/memory/')) return false;
 
   const {
-    url, config = {}, sendJson, readJsonBody, dataDir, rootDir,
+    url, config = {}, dataDir, rootDir,
+    sendJson = (res, status, payload) => {
+      if (!res.headersSent) {
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(payload));
+      }
+    },
+    readJsonBody = async (req) => {
+      return new Promise((resolve, reject) => {
+        let body = '';
+        req.on('data', chunk => { body += chunk; });
+        req.on('end', () => {
+          try {
+            resolve(body ? JSON.parse(body) : {});
+          } catch (err) {
+            reject(new Error('Invalid JSON body'));
+          }
+        });
+        req.on('error', reject);
+      });
+    },
     localMemory, obsidianVault, learningSignals, selfEvolve,
     resolveSwarmMemoryHostTarget, maybeProxyMemoryToHost, getActiveSwarmId,
     centralMemoryProfiles, enforceProfileAuth, handleProfileActionRoute,

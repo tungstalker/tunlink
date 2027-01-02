@@ -155,3 +155,9 @@ test('auto-gate: runSmokeAndTargetedTests validates test file existence', () => 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('auto-gate: runEvolutionAutoGate with unexpected input parameters', () => {
+  const res = runEvolutionAutoGate(null);
+  assert.equal(typeof res.ok, 'boolean');
+  assert.equal(typeof res.summary, 'string');
+});
