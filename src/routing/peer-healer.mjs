@@ -8,7 +8,7 @@ export class PeerHealer {
     };
   }
 
-  async healPeer(peerId, retries = 3) {
+  async healPeer(peerId, retries = 3, deadline = null) {
     if (!peerId || (typeof peerId !== 'string' && typeof peerId !== 'number') || String(peerId).trim() === '') {
       throw new Error('HEALTH_MONITOR_FAIL: Invalid or malformed peer ID');
     }

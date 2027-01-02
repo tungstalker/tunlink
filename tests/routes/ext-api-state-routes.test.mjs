@@ -226,3 +226,110 @@ test('handleExtApiStateRoutes builds snippets', async () => {
   assert.equal(sentBody.ok, true);
   assert.equal(sentBody.hasStoredSecret, true);
 });
+
+// ---------------------------------------------------------------------------
+// Additional coverage: cluster, settings proxy, delete, snippets reveal
+// ---------------------------------------------------------------------------
+
+test('handleExtApiStateRoutes sync-key delete returns result', async () => {
+  let sentBody = null;
+  const ctx = {
+    phase: 'auth',
+    pathname: '/api/ext-api/sync-key',
+    config: {},
+    readJsonBody: async () => ({ action: 'delete', keyId: 'k1' }),
+    sendJson: (r, status, body) => { sentBody = body; },
+    externalApi: { deleteSyncedKey: (id) => ({ ok: true, deleted: id }) }
+  };
+  const handled = await handleExtApiStateRoutes({ method: 'POST' }, {}, ctx);
+  assert.equal(handled, true);
+  assert.equal(sentBody.ok, true);
+  assert.equal(sentBody.deleted, 'k1');
+});
+
+test('handleExtApiStateRoutes cluster aggregates remote keys', async () => {
+  let sentBody = null;
+  const ctx = {
+    phase: 'auth',
+    pathname: '/api/ext-api/cluster',
+    config: { nodeId: 'local', nodeName: 'Local' },
+    sendJson: (r, status, body) => { sentBody = body; },
+    externalApi: { getPublicState: () => ({ keys: [{ id: 'k1', hasStoredSecret: true }], settings: { a: 1 }, recentLogs: ['l'] }) },
+    buildExternalApiEndpoints: async () => ({
+      machines: [
+        { nodeId: 'local', isSelf: true, online: true, nodeName: 'Local' },
+        { nodeId: 'peer-a', isSelf: false, online: true, nodeName: 'Peer A' }
+      ],
+      swarmV1Url: 'http://local/v1'
+    }),
+    findLinkedTarget: (id) => ({ nodeId: id, isSelf: false, node: { online: true } }),
+    peerFetch: async () => ({ ok: true, status: 200, json: async () => ({ keys: [{ id: 'k2', hasStoredSecret: false }], settings: { b: 2 } }) })
+  };
+  const handled = await handleExtApiStateRoutes({ method: 'GET' }, {}, ctx);
+  assert.equal(handled, true);
+  assert.equal(sentBody.ok, true);
+  assert.equal(sentBody.keys.length, 2);
+  assert.equal(sentBody.machineStates['peer-a'].nativeSupported, true);
+});
+
+test('handleExtApiStateRoutes settings proxies to peer', async () => {
+  let sentStatus = null;
+  let sentBody = null;
+  const ctx = {
+    phase: 'auth',
+    pathname: '/api/ext-api/settings',
+    config: { nodeId: 'local' },
+    readJsonBody: async () => ({ targetNodeId: 'peer-a', enabled: true }),
+    sendJson: (r, status, body) => { sentStatus = status; sentBody = body; },
+    externalApi: { updateSettings: () => ({}) },
+    findLinkedTarget: (id) => ({ nodeId: id, isSelf: false, node: { online: true } }),
+    peerFetch: async () => ({ ok: true, status: 200, json: async () => ({ ok: true, proxied: true }) })
+  };
+  const handled = await handleExtApiStateRoutes({ method: 'POST' }, {}, ctx);
+  assert.equal(handled, true);
+  assert.equal(sentStatus, 200);
+  assert.equal(sentBody.proxied, true);
+});
+
+test('handleExtApiStateRoutes settings returns 503 when peer offline', async () => {
+  let sentStatus = null;
+  const ctx = {
+    phase: 'auth',
+    pathname: '/api/ext-api/settings',
+    config: { nodeId: 'local' },
+    readJsonBody: async () => ({ targetNodeId: 'peer-a', enabled: true }),
+    sendJson: (r, status) => { sentStatus = status; },
+    externalApi: { updateSettings: () => ({}) },
+    findLinkedTarget: () => null
+  };
+  const handled = await handleExtApiStateRoutes({ method: 'POST' }, {}, ctx);
+  assert.equal(handled, true);
+  assert.equal(sentStatus, 503);
+});
+
+test('handleExtApiStateRoutes snippets reveals from owner peer', async () => {
+  let sentBody = null;
+  const ctx = {
+    phase: 'auth',
+    pathname: '/api/ext-api/snippets',
+    config: { nodeId: 'local', nodeName: 'Local' },
+    readJsonBody: async () => ({ keyId: 'k1', ownerNodeId: 'peer-a', apiKey: '<YOUR_API_KEY>' }),
+    sendJson: (r, status, body) => { sentBody = body; },
+    externalApi: { revealKeySecret: () => ({ secret: '', key: null }) },
+    buildExternalApiEndpoints: async () => ({
+      machines: [
+        { nodeId: 'local', isSelf: true, online: true },
+        { nodeId: 'peer-a', isSelf: false, online: true, nodeName: 'Peer A', preferredV1Url: 'http://peer/v1', models: ['m1'] }
+      ],
+      swarmV1Url: 'http://local/v1'
+    }),
+    findLinkedTarget: (id) => ({ nodeId: id, isSelf: false, node: { online: true } }),
+    peerFetch: async () => ({ ok: true, status: 200, json: async () => ({ secret: 'real-secret', key: { scopeType: 'machine', targetNodeId: 'peer-a' } }) }),
+    readJsonSafe: async (r) => ({ secret: 'real-secret', key: { scopeType: 'machine', targetNodeId: 'peer-a' } }),
+    buildIntegrationSnippets: (opts) => ({ generated: true })
+  };
+  const handled = await handleExtApiStateRoutes({ method: 'POST' }, {}, ctx);
+  assert.equal(handled, true);
+  assert.equal(sentBody.hasStoredSecret, true);
+  assert.equal(sentBody.secret, 'real-secret');
+});
