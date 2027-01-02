@@ -243,3 +243,77 @@ test('compareSemver and maybeNudgeVersionDrift trigger clear_hung_busy + check_o
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('SwarmPeerHealer skips mobile peers and hub-relay peer_not_found false positives while pruning stale incidents', async () => {
+  const tmp = makeTmpDir();
+  try {
+    // Seed a stale mobile peer_not_found incident on disk
+    fs.writeFileSync(
+      path.join(tmp, 'swarm-peer-healer.json'),
+      JSON.stringify({
+        activeIncidents: [
+          { id: 'heal-mob', nodeId: 'node-mob-abc', nodeName: 'Phone', reason: 'HEALTH_MONITOR_FAIL (peer_not_found)', status: 'needs_human_intervention', attempts: 3 },
+          { id: 'heal-relay', nodeId: 'node-mac-123', nodeName: 'Mac', reason: 'HEALTH_MONITOR_FAIL (peer_not_found)', status: 'needs_human_intervention', attempts: 3 }
+        ],
+        history: [],
+        stats: {}
+      })
+    );
+
+    const probed = [];
+    const failedReports = [];
+    const healer = new SwarmPeerHealer({
+      dataDir: tmp,
+      getPeersFn: async () => [
+        { nodeId: 'node-mob-abc', nodeName: 'Phone', platform: 'android', online: true },
+        { nodeId: 'node-mac-123', nodeName: 'Mac', platform: 'darwin', routeType: 'hub-relay', online: true },
+        { nodeId: 'node-lan-bad', nodeName: 'BadLan', platform: 'linux', routeType: 'lan', online: true }
+      ],
+      probeNodeFn: async (id) => {
+        probed.push(id);
+        if (id === 'node-mac-123') return { ok: false, error: 'peer_not_found' };
+        return { ok: false, error: 'probe_timeout' };
+      }
+    });
+
+    // Stale mobile peer_not_found was pruned on load
+    assert.equal(healer.activeIncidents.has('node-mob-abc'), false);
+    // Direct report for mobile peer_not_found is skipped
+    const skipRes = await healer.reportNodeFailure({ nodeId: 'node-mob-999', reason: 'HEALTH_MONITOR_FAIL (peer_not_found)' });
+    assert.equal(skipRes.skipped, true);
+
+    const origReport = healer.reportNodeFailure.bind(healer);
+    healer.reportNodeFailure = async (args) => {
+      failedReports.push(args);
+      return { ok: true };
+    };
+
+    healer.startHealthMonitor(10_000);
+    // Invoke monitor tick logic directly by waiting briefly via a short monkey-patched check? Better: test with fast internal interval!
+    healer.stopHealthMonitor();
+
+    // Re-run with a tiny stubbed setInterval so test finishes in <20ms
+    const origSetInterval = globalThis.setInterval;
+    let tickFn = null;
+    globalThis.setInterval = (fn) => {
+      tickFn = fn;
+      return { unref() {} };
+    };
+    try {
+      healer.startHealthMonitor(45_000);
+      await tickFn();
+      await tickFn();
+    } finally {
+      globalThis.setInterval = origSetInterval;
+      healer.stopHealthMonitor();
+    }
+
+    assert.equal(probed.includes('node-mob-abc'), false);
+    assert.equal(healer.activeIncidents.has('node-mac-123'), false);
+    assert.equal(failedReports.length, 1);
+    assert.equal(failedReports[0].nodeId, 'node-lan-bad');
+    assert.match(failedReports[0].reason, /probe_timeout/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

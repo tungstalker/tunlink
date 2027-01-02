@@ -123,15 +123,19 @@ export class SwarmPeerHealer {
     try {
       if (!fs.existsSync(this.statePath)) return;
       const raw = JSON.parse(fs.readFileSync(this.statePath, 'utf8'));
+      if (Array.isArray(raw?.history)) {
+        this.history = raw.history.slice(-this.config.maxHistory);
+      }
       if (Array.isArray(raw?.activeIncidents)) {
         for (const inc of raw.activeIncidents) {
           if (inc?.nodeId && (inc.status === 'open' || inc.status === 'healing' || inc.status === 'needs_human_intervention')) {
+            if (/^node-mob-/i.test(String(inc.nodeId)) && /peer_not_found/i.test(String(inc.reason || ''))) {
+              this._archiveIncident({ ...inc, status: 'auto_pruned_mobile_relay', resolvedAt: this.nowFn(), resolvedBy: 'auto_pruned_mobile_relay' });
+              continue;
+            }
             this.activeIncidents.set(String(inc.nodeId), inc);
           }
         }
-      }
-      if (Array.isArray(raw?.history)) {
-        this.history = raw.history.slice(-this.config.maxHistory);
       }
       if (raw?.stats && typeof raw.stats === 'object') {
         this.stats = { ...this.stats, ...raw.stats };
@@ -329,6 +333,9 @@ export class SwarmPeerHealer {
     const cleanId = String(nodeId || '').trim();
     if (!cleanId) return { ok: false, error: 'nodeId_required' };
     if (!this.config.enabled) return { ok: false, error: 'peer_healer_disabled' };
+    if (/^node-mob-/i.test(cleanId) && /peer_not_found/i.test(String(reason || ''))) {
+      return { ok: true, skipped: true, recovered: false, reason: 'mobile_relay_peer_skipped' };
+    }
 
     this.stats.totalReports += 1;
     const now = this.nowFn();
@@ -501,11 +508,27 @@ export class SwarmPeerHealer {
       for (const p of Array.isArray(peers) ? peers : []) {
         if (!p || !p.nodeId || p.isSelf || p.online === false) continue;
         const pid = String(p.nodeId);
+        const isMobile = isMobileOrHeadlessPeer(p) || /^node-mob-/i.test(pid);
+        if (isMobile) {
+          const cur = this.activeIncidents.get(pid);
+          if (cur && /peer_not_found/i.test(String(cur.reason || ''))) {
+            this.resolveIncident(pid, { by: 'mobile_online_skip' });
+          }
+          continue;
+        }
+        const isRelay = Boolean(p.viaHub || p.routeType === 'hub-relay');
         const res = await this._safeCall(() => this.probeNodeFn(pid), { ok: false, error: 'probe_timeout' });
         if (res?.ok) {
           this._probeFailCounts.delete(pid);
           if (this.activeIncidents.has(pid)) this.resolveIncident(pid, { by: 'health_monitor_ok' });
           this.maybeNudgeVersionDrift(pid, res).catch(() => {});
+        } else if (res?.error === 'peer_not_found' && (isRelay || p.online === true)) {
+          this._probeFailCounts.delete(pid);
+          const cur = this.activeIncidents.get(pid);
+          if (cur && /peer_not_found/i.test(String(cur.reason || ''))) {
+            this.resolveIncident(pid, { by: 'relay_peer_online' });
+          }
+          continue;
         } else {
           const fails = (this._probeFailCounts.get(pid) || 0) + 1;
           this._probeFailCounts.set(pid, fails);
