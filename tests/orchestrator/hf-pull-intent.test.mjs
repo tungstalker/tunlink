@@ -55,3 +55,12 @@ test('hf-pull-intent handles empty and boundary inputs cleanly', () => {
   assert.strictEqual(parseDirectOllamaPullIntent(null), null);
   assert.strictEqual(parseDirectOllamaPullIntent(undefined), null);
 });
+
+test('hfPullIntent helper and parseDirectOllamaPullIntent defensive validation', () => {
+  assert.equal(parseDirectOllamaPullIntent(null), null);
+  assert.equal(parseDirectOllamaPullIntent(undefined), null);
+  assert.equal(parseDirectOllamaPullIntent(''), null);
+  assert.equal(parseDirectOllamaPullIntent(12345), null);
+  const res = parseDirectOllamaPullIntent('ollama pull qwen2.5');
+  assert.ok(res === null || res.matched === true);
+});

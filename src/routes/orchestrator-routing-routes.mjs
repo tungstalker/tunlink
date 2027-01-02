@@ -9,6 +9,15 @@ function normalizeRouteError(err, fallbackStatus = 400) {
   return { ok: false, code: err?.code || 'INVALID_INPUT', message, status };
 }
 
+function sanitizeBrainPatch(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return {};
+  const patch = { ...body };
+  delete patch.profile_id;
+  delete patch.profile;
+  delete patch.taskType;
+  return patch;
+}
+
 function validateProfileId(rawId) {
   if (rawId === undefined || rawId === null || rawId === '') return 'default';
   if (typeof rawId !== 'string') {
@@ -99,10 +108,7 @@ export async function handleOrchestratorRoutingRoutes(req, res, ctx = {}) {
       sendJson(res, norm.status, norm);
       return true;
     }
-    const brainPatch = { ...(body || {}) };
-    delete brainPatch.profile_id;
-    delete brainPatch.profile;
-    delete brainPatch.taskType;
+    const brainPatch = sanitizeBrainPatch(body);
 
     let savedConfig = null;
     if (settingsStore) {

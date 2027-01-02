@@ -602,3 +602,77 @@ test('handleOrchestratorRoutingRoutes handles GET with store successfully', asyn
   assert.strictEqual(payload.profile_id, 'default');
   assert.deepEqual(payload.config, { mode: 'autonomous' });
 });
+
+test('handleOrchestratorRoutingRoutes - returns false for non-matching pathname', async () => {
+  const req = { method: 'GET' };
+  const res = {};
+  const ctx = { pathname: '/api/other', phase: 'auth', sendJson: () => {} };
+  const handled = await handleOrchestratorRoutingRoutes(req, res, ctx);
+  assert.equal(handled, false);
+});
+
+test('handleOrchestratorRoutingRoutes - returns 503 when stores are missing', async () => {
+  let statusCode = 0;
+  let responseData = null;
+  const req = { method: 'GET' };
+  const res = {};
+  const ctx = {
+    pathname: '/api/routing/orchestrator',
+    phase: 'auth',
+    sendJson: (r, status, data) => {
+      statusCode = status;
+      responseData = data;
+    }
+  };
+  const handled = await handleOrchestratorRoutingRoutes(req, res, ctx);
+  assert.equal(handled, true);
+  assert.equal(statusCode, 503);
+  assert.equal(responseData.ok, false);
+});
+
+test('handleOrchestratorRoutingRoutes - handles GET successfully with default store', async () => {
+  let statusCode = 0;
+  let responseData = null;
+  const req = { method: 'GET', headers: {} };
+  const res = {};
+  const store = {
+    getConfig: () => ({ mode: 'balanced' })
+  };
+  const ctx = {
+    pathname: '/api/routing/orchestrator',
+    phase: 'auth',
+    orchestratorBrainStore: store,
+    url: new URL('http://localhost/api/routing/orchestrator'),
+    sendJson: (r, status, data) => {
+      statusCode = status;
+      responseData = data;
+    }
+  };
+  const handled = await handleOrchestratorRoutingRoutes(req, res, ctx);
+  assert.equal(handled, true);
+  assert.equal(statusCode, 200);
+  assert.equal(responseData.ok, true);
+  assert.equal(responseData.profile_id, 'default');
+});
+
+test('handleOrchestratorRoutingRoutes - validates profileId format on GET', async () => {
+  let statusCode = 0;
+  let responseData = null;
+  const req = { method: 'GET', headers: {} };
+  const res = {};
+  const ctx = {
+    pathname: '/api/routing/orchestrator',
+    phase: 'auth',
+    orchestratorBrainStore: { getConfig: () => ({}) },
+    url: new URL('http://localhost/api/routing/orchestrator?profile_id=INVALID!PROFILE!ID'),
+    sendJson: (r, status, data) => {
+      statusCode = status;
+      responseData = data;
+    }
+  };
+  const handled = await handleOrchestratorRoutingRoutes(req, res, ctx);
+  assert.equal(handled, true);
+  assert.equal(statusCode, 400);
+  assert.equal(responseData.ok, false);
+  assert.equal(responseData.code, 'INVALID_PROFILE_ID');
+});
