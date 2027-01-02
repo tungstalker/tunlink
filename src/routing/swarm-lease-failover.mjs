@@ -142,7 +142,7 @@ export class SwarmLeaseFailover {
     }
     const candidates = this.#members
       .filter((m) => m.healthy !== false)
-      .sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0));
+      .sort((a, b) => (a.priority ?? 999) - (b.priority ?? 999));
     if (candidates.length === 0) {
       this.#leaderId = null;
       if (this.#onFailover) this.#onFailover({ from: previousLeader, to: null, reason: 'no_healthy_members' });

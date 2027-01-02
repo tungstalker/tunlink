@@ -134,3 +134,30 @@ test('SwarmLeaseFailover getActiveLeases returns only valid leases', () => {
   assert.strictEqual(active.length, 1);
   assert.strictEqual(active[0].memberId, 'm1');
 });
+
+test('SwarmLeaseFailover handles transient retries and success', async () => {
+  const failover = new SwarmLeaseFailover({ maxRetries: 2, backoffBaseMs: 5 });
+  failover.addMember({ id: 'm-retry', host: 'localhost' });
+  let attempts = 0;
+  const res = await failover.healthCheck('m-retry', async () => {
+    attempts++;
+    if (attempts < 2) throw new Error('Transient failure');
+    return { healthy: true };
+  });
+  assert.strictEqual(res.ok, true);
+  assert.strictEqual(res.attempt, 1);
+  assert.strictEqual(failover.members[0].healthy, true);
+});
+
+test('SwarmLeaseFailover respects lease expiration during active checks', () => {
+  const swarm = new SwarmLeaseFailover({ leaseTtlMs: 20 });
+  swarm.addMember({ id: 'm-ttl' });
+  swarm.acquire('m-ttl');
+  assert.strictEqual(swarm.isLeaseValid('m-ttl'), true);
+  const start = Date.now();
+  while (Date.now() - start < 35) {
+    // busy wait to let lease expire
+  }
+  assert.strictEqual(swarm.isLeaseValid('m-ttl'), false);
+  assert.strictEqual(swarm.getActiveLeases().length, 0);
+});

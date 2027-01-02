@@ -1,6 +1,7 @@
 /* Sticky Per-Machine Profile Session Store for TunLink (Home <-> Swarm Chat <-> Mobile AI) */
 (function () {
   'use strict';
+  if (typeof window === 'undefined') return;
   if (window.TunLinkProfileSession) return;
 
   var LS_CLIENT_ID_KEY = 'tunlink_client_id_v1';
