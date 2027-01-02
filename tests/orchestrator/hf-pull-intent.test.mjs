@@ -42,3 +42,10 @@ test('hf-pull-intent additional defensive validation tests', () => {
   assert.strictEqual(parseDirectOllamaPullIntent('hello world'), null);
   assert.strictEqual(extractPreferredQuantFromText('Q4_K_M'), 'Q4_K_M');
 });
+
+test('parseDirectOllamaPullIntent handles invalid model string inputs gracefully without throwing', () => {
+  assert.strictEqual(parseDirectOllamaPullIntent('invalid_model'), null);
+  assert.strictEqual(parseDirectOllamaPullIntent('foo/bar/baz/qux'), null);
+  assert.strictEqual(parseDirectOllamaPullIntent('   '), null);
+  assert.strictEqual(parseDirectOllamaPullIntent(false), null);
+});

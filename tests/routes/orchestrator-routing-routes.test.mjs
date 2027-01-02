@@ -486,3 +486,60 @@ test('handleOrchestratorRoutingRoutes handles missing profileSessions gracefully
   const result = await handleOrchestratorRoutingRoutes(req, res, ctx);
   assert.equal(typeof result, 'boolean');
 });
+
+test('handleOrchestratorRoutingRoutes passes through non-matching path', async () => {
+  const req = { method: 'GET', headers: {} };
+  const res = { statusCode: 200, headers: {}, writeHead() {}, end() {} };
+  let sent = false;
+  const ctx = {
+    phase: 'auth',
+    pathname: '/api/other',
+    sendJson: () => { sent = true; }
+  };
+  const handled = await handleOrchestratorRoutingRoutes(req, res, ctx);
+  assert.equal(handled, false);
+  assert.equal(sent, false);
+});
+
+test('handleOrchestratorRoutingRoutes handles GET with missing store and settingsStore', async () => {
+  const req = { method: 'GET', headers: {} };
+  const res = { statusCode: 200, headers: {}, writeHead() {}, end() {} };
+  let sentStatus = null;
+  let sentBody = null;
+  const ctx = {
+    phase: 'auth',
+    pathname: '/api/routing/orchestrator',
+    sendJson: (resObj, status, body) => {
+      sentStatus = status;
+      sentBody = body;
+    }
+  };
+  const handled = await handleOrchestratorRoutingRoutes(req, res, ctx);
+  assert.equal(handled, true);
+  assert.equal(sentStatus, 503);
+  assert.equal(sentBody.ok, false);
+});
+
+test('handleOrchestratorRoutingRoutes successfully retrieves orchestrator routing config on GET', async () => {
+  const req = { method: 'GET', headers: {} };
+  const res = {};
+  let sentStatus = null;
+  let sentBody = null;
+  const mockStore = {
+    getConfig: () => ({ mode: 'autonomous', fallback: 'balanced' })
+  };
+  const ctx = {
+    phase: 'auth',
+    pathname: '/api/routing/orchestrator',
+    orchestratorBrainStore: mockStore,
+    sendJson: (_, status, body) => {
+      sentStatus = status;
+      sentBody = body;
+    }
+  };
+  const handled = await handleOrchestratorRoutingRoutes(req, res, ctx);
+  assert.equal(handled, true);
+  assert.equal(sentStatus, 200);
+  assert.equal(sentBody.ok, true);
+  assert.equal(sentBody.config.mode, 'autonomous');
+});

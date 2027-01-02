@@ -540,3 +540,21 @@ describe('chat-lifecycle-helpers large message edge cases', () => {
     assert.ok(result.endsWith('w'));
   });
 });
+
+describe('chat-lifecycle-helpers edge case assertions', () => {
+  it('pruneProjectsWithMissingFolders handles null and empty inputs', () => {
+    const res = pruneProjectsWithMissingFolders(null);
+    assert.deepEqual(res, { projects: [], removed: [] });
+  });
+
+  it('detectRelatedProjectForConversation handles null project parameters', () => {
+    const res = detectRelatedProjectForConversation({ messages: [], projects: null });
+    assert.equal(res, null);
+  });
+
+  it('formatRelativeShortTime handles invalid inputs cleanly', () => {
+    assert.equal(formatRelativeShortTime(null), '');
+    assert.equal(formatRelativeShortTime(undefined), '');
+    assert.equal(formatRelativeShortTime('invalid'), '');
+  });
+});
