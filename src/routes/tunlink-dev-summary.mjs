@@ -132,10 +132,81 @@ export async function fetchTunLinkDevSummary({
   }
 }
 
+let cachedDevPeer = { nodeId: '', expiresAt: 0 };
+
+export function resetDevPeerCache() {
+  cachedDevPeer = { nodeId: '', expiresAt: 0 };
+}
+
 export async function handleTunLinkDevSummaryRoute(req, res, ctx = {}) {
   if (ctx.phase !== 'auth') return false;
   if (req.method !== 'GET' || ctx.pathname !== '/api/tunlink-dev/summary') return false;
-  const data = await fetchTunLinkDevSummary();
-  ctx.sendJson(res, 200, data);
+
+  const local = await fetchTunLinkDevSummary();
+  if (local.running) {
+    ctx.sendJson(res, 200, {
+      ...local,
+      hostNodeId: String(ctx.config?.nodeId || ''),
+      hostNodeName: String(ctx.config?.nodeName || '')
+    });
+    return true;
+  }
+
+  const isProxied = String(req.headers?.['x-tunlink-dev-proxy'] || '') === '1';
+  if (!isProxied && typeof ctx.getLinkedNodes === 'function' && typeof ctx.findLinkedTarget === 'function' && typeof ctx.peerFetch === 'function') {
+    try {
+      const nodes = await ctx.getLinkedNodes({ includeHubSiblings: true });
+      const onlinePeers = (Array.isArray(nodes) ? nodes : []).filter(
+        (n) => n && n.online && !n.isSelf && n.platform !== 'android' && n.platform !== 'ios' && n.nodeId
+      );
+
+      const probePeer = async (nodeId) => {
+        try {
+          const resolved = ctx.findLinkedTarget(nodeId, null);
+          if (!resolved || resolved.isSelf) return null;
+          const r = await ctx.peerFetch(resolved, '/api/tunlink-dev/summary', {
+            headers: { 'x-tunlink-dev-proxy': '1' },
+            timeoutMs: 3500
+          });
+          if (!r || !r.ok) return null;
+          const data = await r.json().catch(() => null);
+          if (data && data.running === true) {
+            return {
+              ...data,
+              hostNodeId: String(data.hostNodeId || nodeId),
+              hostNodeName: String(data.hostNodeName || resolved.nodeName || nodeId)
+            };
+          }
+        } catch {}
+        return null;
+      };
+
+      const peerIds = new Set(onlinePeers.map((n) => n.nodeId));
+      if (cachedDevPeer.nodeId && Date.now() < cachedDevPeer.expiresAt && peerIds.has(cachedDevPeer.nodeId)) {
+        const hit = await probePeer(cachedDevPeer.nodeId);
+        if (hit) {
+          ctx.sendJson(res, 200, hit);
+          return true;
+        }
+      }
+
+      const candidates = onlinePeers.slice(0, 8).map((n) => n.nodeId);
+      const results = await Promise.all(candidates.map((id) => probePeer(id)));
+      const found = results.find(Boolean);
+      if (found) {
+        cachedDevPeer = { nodeId: found.hostNodeId, expiresAt: Date.now() + 60_000 };
+        ctx.sendJson(res, 200, found);
+        return true;
+      }
+
+      ctx.sendJson(res, 200, {
+        ...local,
+        error: 'Không tìm thấy TunLink-Dev đang chạy trong Swarm'
+      });
+      return true;
+    } catch {}
+  }
+
+  ctx.sendJson(res, 200, local);
   return true;
 }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
-import { fetchTunLinkDevSummary, handleTunLinkDevSummaryRoute } from '../src/routes/tunlink-dev-summary.mjs';
+import { fetchTunLinkDevSummary, handleTunLinkDevSummaryRoute, resetDevPeerCache } from '../src/routes/tunlink-dev-summary.mjs';
 
 function mockJsonResponse(body, ok = true, status = 200) {
   return {
@@ -130,9 +130,63 @@ test('handleTunLinkDevSummaryRoute matches auth GET /api/tunlink-dev/summary onl
   }
 });
 
-test('server.mjs registers /api/tunlink-dev/summary in auth whitelist and isEvoHubRoute proxy', () => {
+test('server.mjs registers /api/tunlink-dev/summary in auth whitelist and NOT in isEvoHubRoute', () => {
   const src = fs.readFileSync(new URL('../src/server.mjs', import.meta.url), 'utf8');
   assert.match(src, /pathname\.startsWith\('\/api\/evolution\/'\)\s*\|\|\s*pathname === '\/api\/tunlink-dev\/summary'/);
   assert.match(src, /authMethod:\s*'mobile-or-peer-dev-summary'/);
-  assert.match(src, /const isEvoHubRoute =[\s\S]*?pathname === '\/api\/tunlink-dev\/summary'[\s\S]*?pathname\.startsWith\('\/api\/daily-tasks\/overnight'\)/);
+  const evoMatch = src.match(/const isEvoHubRoute =[\s\S]*?;/);
+  assert.ok(evoMatch, 'isEvoHubRoute block should exist');
+  assert.doesNotMatch(evoMatch[0], /\/api\/tunlink-dev\/summary/);
+});
+
+test('handleTunLinkDevSummaryRoute falls back to online swarm peers and respects x-tunlink-dev-proxy guard', async () => {
+  resetDevPeerCache();
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    throw new Error('ECONNREFUSED');
+  };
+  try {
+    let probed = 0;
+    let sent = null;
+    const ctx = {
+      phase: 'auth',
+      pathname: '/api/tunlink-dev/summary',
+      config: { nodeId: 'node-host', nodeName: 'HostPC' },
+      getLinkedNodes: async () => [
+        { nodeId: 'node-host', isSelf: true, online: true, platform: 'linux' },
+        { nodeId: 'node-phone', isSelf: false, online: true, platform: 'android' },
+        { nodeId: 'node-dev', isSelf: false, online: true, platform: 'linux' }
+      ],
+      findLinkedTarget: (id) => ({ nodeId: id, nodeName: id === 'node-dev' ? 'TunU3080' : id, isSelf: false }),
+      peerFetch: async (target, path, opts) => {
+        probed += 1;
+        assert.equal(target.nodeId, 'node-dev');
+        assert.equal(path, '/api/tunlink-dev/summary');
+        assert.equal(opts.headers['x-tunlink-dev-proxy'], '1');
+        return mockJsonResponse({ ok: true, running: true, targetVersion: '5.25.529', activeRuns: [], activeWorkers: [], activeNodes: [], history: [], stats: { approved: 1, failed: 0, total: 1 } });
+      },
+      sendJson: (_res, code, body) => { sent = { code, body }; }
+    };
+
+    const matched = await handleTunLinkDevSummaryRoute({ method: 'GET', headers: {} }, {}, ctx);
+    assert.equal(matched, true);
+    assert.equal(probed, 1);
+    assert.equal(sent.code, 200);
+    assert.equal(sent.body.running, true);
+    assert.equal(sent.body.hostNodeId, 'node-dev');
+    assert.equal(sent.body.hostNodeName, 'TunU3080');
+
+    // Guard against recursion when x-tunlink-dev-proxy: 1 is set
+    let sentProxied = null;
+    await handleTunLinkDevSummaryRoute(
+      { method: 'GET', headers: { 'x-tunlink-dev-proxy': '1' } },
+      {},
+      { ...ctx, sendJson: (_res, code, body) => { sentProxied = { code, body }; } }
+    );
+    assert.equal(probed, 1);
+    assert.equal(sentProxied.body.running, false);
+  } finally {
+    resetDevPeerCache();
+    globalThis.fetch = origFetch;
+  }
 });

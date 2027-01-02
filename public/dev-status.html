@@ -133,7 +133,7 @@
         stEl.innerHTML = `
           <div class="row-between">
             <span class="badge on">🟢 Đang hoạt động</span>
-            <span class="meta">${d.loopRunning ? 'Loop ON' : 'Loop OFF'} • ${fmtUptime(d.uptimeSec)}${d.targetVersion ? ` • → v${esc(d.targetVersion)}` : ''}</span>
+            <span class="meta">${d.hostNodeName ? `${esc(d.hostNodeName)} • ` : ''}${d.loopRunning ? 'Loop ON' : 'Loop OFF'} • ${fmtUptime(d.uptimeSec)}${d.targetVersion ? ` • → v${esc(d.targetVersion)}` : ''}</span>
           </div>
           <div class="kpis">
             <div class="kpi"><strong>${stats.approved}</strong><span>✅ Thành công</span></div>

@@ -615,7 +615,7 @@ import {
   formatOrchestrationSummary
 } from './project-orchestrator.mjs';
 
-let APP_VERSION = '5.25.528';
+let APP_VERSION = '5.25.529';
 const externalApiAntiBanPacer = new ExternalApiAntiBanPacer();
 cleanupLegacyArchMapFile(ROOT_DIR);
 const archLinkManager = new EphemeralArchLinkManager({ ttlMs: 10 * 60 * 1000, maxReads: 2, rateLimitPerMin: 5 });
@@ -15520,7 +15520,6 @@ async function handleRequestInner(req, res) {
         || pathname === '/api/evolution/branch-proposals'
         || pathname === '/api/evolution/approve-branch'
         || pathname === '/api/evolution/reject-branch'
-        || pathname === '/api/tunlink-dev/summary'
         || pathname.startsWith('/api/daily-tasks/overnight');
       if (isEvoHubRoute && String(req.headers['x-tunlink-chat-proxy'] || '') !== '1' && String(req.headers['x-tunlink-evolution-local'] || '') !== '1') {
         const evoHostInfo = getSwarmHostProxyTarget();

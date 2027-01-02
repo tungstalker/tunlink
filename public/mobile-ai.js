@@ -717,6 +717,7 @@
       return;
     }
 
+    const hostTxt = d.hostNodeName ? `${d.hostNodeName} • ` : '';
     const loopTxt = d.loopRunning ? 'Loop ON' : 'Loop OFF';
     const upTxt = formatUptimeShort(d.uptimeSec);
     const verTxt = d.targetVersion ? `→ v${d.targetVersion}` : '';
@@ -774,7 +775,7 @@
     el.innerHTML = `<div class="ma-dev-card">
       <div class="ma-dev-top">
         <span class="ma-dev-badge on">🟢 Đang chạy</span>
-        <span class="ma-dev-meta">${esc(loopTxt)} • ${esc(upTxt)} ${esc(verTxt)}</span>
+        <span class="ma-dev-meta">${esc(hostTxt)}${esc(loopTxt)} • ${esc(upTxt)} ${esc(verTxt)}</span>
       </div>
       <div class="ma-dev-stats">✅ ${stats.approved} &nbsp;•&nbsp; ❌ ${stats.failed} &nbsp;•&nbsp; ${stats.total} lượt</div>
       <div class="ma-dev-subhead">⚡ Đang làm (${activeRuns.length})</div>
